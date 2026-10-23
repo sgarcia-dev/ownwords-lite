@@ -6,9 +6,9 @@
   var $ = function (id) { return document.getElementById(id); };
   var els = {
     hdr: $('hdr'), back: $('back'), title: $('title'), actions: $('actions'),
-    btnChanges: $('btn-changes'), btnTimeline: $('btn-timeline'), btnCopy: $('btn-copy'),
+    btnTimeline: $('btn-timeline'), btnCopy: $('btn-copy'),
     home: $('home'), banner: $('banner'), doc: $('doc'), bar: $('selbar'),
-    strip: $('strip'), stripText: $('strip-text'), btnRef: $('btn-ref')
+    strip: $('strip'), stripText: $('strip-text'), btnRef: $('btn-ref'), stale: $('stale')
   };
   var panel = null;
 
@@ -33,10 +33,11 @@
     state = {
       slug: slug, etag: null, doc: null, history: [], notFound: false,
       picks: {}, sel: null, anchor: null, hoverId: null,
-      changesOn: false, baseFile: null, showFile: null, showDoc: null,
-      pieces: null, piecesKey: ''
+      cmpFile: null, compare: {}, dir: null, titleBusy: false, titleMsg: '', staleOpen: {},
+      showFile: null, showDoc: null, pieces: null, piecesKey: ''
     };
     if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; }
+    if (hasFb('load')) OW.feedback.load([]);
   }
   resetState(null);
   var tlOn = false;
@@ -60,7 +61,16 @@
   }
   function liveText(id) { var b = liveBlock(id); return b ? shownText(b) : ''; }
   function viewing() { return !!(state.showFile && state.showDoc); }
-  function interactive() { return !!state.doc && !viewing() && !state.changesOn; }
+  function comparing() { return !!state.cmpFile; }
+  function interactive() { return !!state.doc && !viewing() && !comparing(); }
+  function firstH1Id() {
+    var L = liveBlocks();
+    for (var i = 0; i < L.length; i++) if (L[i].kind === 'h1') return L[i].id;
+    return null;
+  }
+  function isTitle(b) { return !!b && (b.title === true || (b.kind === 'h1' && b.id === firstH1Id())); }
+  function hasOW(name) { return !!(window.OW && typeof window.OW[name] === 'function'); }
+  function hasFb(name) { return !!(window.OW && OW.feedback && typeof OW.feedback[name] === 'function'); }
 
   // ---------------------------------------------------------------- sentences
   var ABBR = /(?:^|[\s(\["“'])(?:Mr|Mrs|Ms|Dr|Prof|Jr|Sr|St|vs|cf|etc|e\.g|i\.e)\.\s*$/;
@@ -232,6 +242,13 @@
     Object.keys(state.picks).forEach(function (k) {
       if (!ids[k]) { delete state.picks[k]; changed = true; }
     });
+    var byId = {};
+    L.forEach(function (b) { byId[b.id] = b; });
+    Object.keys(state.compare).forEach(function (k) {
+      var b = byId[k], c = state.compare[k];
+      if (!hasOptions(b) || !c || typeof c !== 'object') { delete state.compare[k]; changed = true; return; }
+      if (!(Number.isInteger(c.base) && c.base >= 0 && c.base <= b.options.length)) { c.base = 0; changed = true; }
+    });
     if (changed) scheduleSave();
   }
 
@@ -287,18 +304,32 @@
     saveTimer = setTimeout(function () {
       saveTimer = null;
       if (slug !== state.slug) return;
-      var sel = null;
+      postUi(slug);
+    }, 200);
+  }
+
+  function postUi(slug, sel) {
+    if (sel === undefined) {
+      sel = null;
       if (state.sel) {
         sel = {
           scope: state.sel.scope, blocks: state.sel.blocks, text: state.sel.text,
           showing: state.sel.showing, at: state.sel.at
         };
       }
-      var body = JSON.stringify({ selection: sel, picks: state.picks });
-      fetch('/api/ui/' + encodeURIComponent(slug), {
-        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: body
-      }).catch(function () {});
-    }, 200);
+    }
+    var body = { selection: sel, picks: state.picks, compare: state.compare };
+    if (hasFb('getAll')) body.feedback = OW.feedback.getAll();
+    return fetch('/api/ui/' + encodeURIComponent(slug), {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
+    }).catch(function () {});
+  }
+
+  // Post ui.json now, so the server sees the latest picks and marks.
+  function flushSave() {
+    if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; }
+    if (!state.slug || !state.doc) return Promise.resolve();
+    return postUi(state.slug);
   }
 
   // ---------------------------------------------------------------- DOM positions
@@ -402,6 +433,7 @@
   }
 
   function placeBar() {
+    if (hasFb('reposition')) OW.feedback.reposition();
     var s = state.sel;
     if (!s || !interactive()) { els.bar.hidden = true; return; }
     var rect = selRect();
@@ -420,6 +452,7 @@
     Array.prototype.forEach.call(els.bar.querySelectorAll('button[data-scope]'), function (b) {
       b.classList.toggle('on', b.dataset.scope === s.scope);
     });
+    if (hasFb('syncBar')) OW.feedback.syncBar();
   }
 
   function panelWidth() { return panel ? panel.offsetWidth : 0; }
@@ -431,7 +464,7 @@
 
   function updateStrip() {
     var s = state.sel;
-    if (!s || viewing() || !state.doc) { els.strip.hidden = true; return; }
+    if (!s || viewing() || comparing() || !state.doc) { els.strip.hidden = true; return; }
     els.strip.hidden = false;
     els.stripText.textContent = 'Selected: ' + s.scope + ' · "' + oneLine(s.text, 80) + '"';
   }
@@ -476,7 +509,8 @@
   // ---------------------------------------------------------------- versions
   function cycle(id, dir) {
     var b = liveBlock(id);
-    if (!hasOptions(b) || viewing()) return;
+    if (!hasOptions(b) || viewing() || comparing()) return;
+    state.titleMsg = '';
     var n = b.options.length + 1;
     state.picks[id] = (((state.picks[id] || 0) + dir) % n + n) % n;
     var s = state.sel;
@@ -503,20 +537,82 @@
   }
 
   // ---------------------------------------------------------------- building blocks
+  function optionLabel(b, i) {
+    if (i === 0) return 'Version 1 (current)';
+    var note = oneLine(b.options[i - 1].note || '', 40);
+    return 'Version ' + (i + 1) + (note ? ': ' + note : '');
+  }
+
+  function buildVer(b, ctx) {
+    var n = b.options.length + 1;
+    var pick = state.picks[b.id] || 0;
+    var note = pick === 0 ? 'current' : (b.options[pick - 1].note || '');
+    var ver = el('div', 'ver');
+    var prev = el('button', 'vbtn prev', '‹');
+    prev.type = 'button';
+    prev.setAttribute('aria-label', 'Previous version');
+    var next = el('button', 'vbtn next', '›');
+    next.type = 'button';
+    next.setAttribute('aria-label', 'Next version');
+    ver.appendChild(prev);
+    ver.appendChild(el('span', 'vcount', (pick + 1) + '/' + n));
+    ver.appendChild(next);
+    if (note) ver.appendChild(el('span', 'vnote', note));
+    if (ctx.marks && hasFb('versionButtons')) {
+      var fb = OW.feedback.versionButtons(b.id, pick);
+      if (fb) ver.appendChild(fb);
+    }
+    // Compare this version with another one of the same paragraph.
+    var c = state.compare[b.id];
+    var on = !!(c && c.on);
+    var tg = el('button', 'cmp-toggle', 'Compare');
+    tg.type = 'button';
+    tg.setAttribute('aria-pressed', on ? 'true' : 'false');
+    ver.appendChild(tg);
+    if (on) {
+      ver.appendChild(el('span', 'cmp-label', 'Version ' + (pick + 1) + ' vs'));
+      var sel = el('select', 'cmp-sel');
+      sel.setAttribute('aria-label', 'Version to compare with');
+      for (var i = 0; i < n; i++) {
+        var o = el('option', null, optionLabel(b, i));
+        o.value = String(i);
+        if (i === c.base) o.selected = true;
+        sel.appendChild(o);
+      }
+      ver.appendChild(sel);
+      if (pick === c.base) ver.appendChild(el('span', 'vnote', 'Same as the version you are comparing with.'));
+    }
+    if (isTitle(b) && pick > 0) {
+      var tu = el('button', 'title-use', state.titleBusy ? 'Saving…' : 'Use this title');
+      tu.type = 'button';
+      if (state.titleBusy) tu.disabled = true;
+      ver.appendChild(tu);
+      if (state.titleMsg) ver.appendChild(el('span', 'vnote err', state.titleMsg));
+    }
+    return ver;
+  }
+
+  // ctx = { badge, marks, cmp, baseText }
   function buildBlock(b, text, ctx) {
-    var wrap = el('div', 'block k-' + b.kind + (ctx.gone ? ' gone' : ''));
+    var wrap = el('div', 'block k-' + b.kind + (ctx.cmp ? ' cmp' : ''));
     wrap.dataset.block = b.id;
     var tag = /^h[1-3]$/.test(b.kind) ? b.kind : 'p';
     var box = el('div', 'text');
 
-    if (ctx.diff) {
-      var html;
-      if (window.OW && typeof OW.renderDiff === 'function') {
-        html = OW.renderDiff(ctx.gone ? text : ctx.baseText, ctx.gone ? null : text);
-        box.innerHTML = html; // renderDiff wraps its output in <p>
+    if (ctx.cmp) {
+      if (hasOW('renderDiff')) {
+        var out = OW.renderDiff(ctx.baseText, text);
+        if (out && out.nodeType === 1) box.appendChild(out);
+        else box.innerHTML = out || ''; // renderDiff escapes its text and wraps output in <p>
       } else {
         box.appendChild(el(tag, null, text));
       }
+    } else if (b.kind === 'code') {
+      // Code stays whole: no sentence spans. data-pstart lets drag selection map offsets.
+      var pre = el('pre');
+      pre.dataset.pstart = 0;
+      pre.appendChild(el('code', null, text));
+      box.appendChild(pre);
     } else {
       layout(text).forEach(function (para) {
         var p = el(tag);
@@ -535,38 +631,10 @@
       });
     }
     wrap.appendChild(box);
+    if (ctx.marks && hasFb('paintBlock')) OW.feedback.paintBlock(wrap, b.id, state.picks[b.id] || 0, text);
 
-    if (ctx.badge && hasOptions(b)) {
-      var n = b.options.length + 1;
-      var pick = state.picks[b.id] || 0;
-      var note = pick === 0 ? 'current' : (b.options[pick - 1].note || '');
-      var ver = el('div', 'ver');
-      var prev = el('button', 'vbtn prev', '‹');
-      prev.type = 'button';
-      prev.setAttribute('aria-label', 'Previous version');
-      var next = el('button', 'vbtn next', '›');
-      next.type = 'button';
-      next.setAttribute('aria-label', 'Next version');
-      ver.appendChild(prev);
-      ver.appendChild(el('span', 'vcount', (pick + 1) + '/' + n));
-      ver.appendChild(next);
-      if (note) ver.appendChild(el('span', 'vnote', note));
-      wrap.appendChild(ver);
-    }
+    if (ctx.badge && hasOptions(b)) wrap.appendChild(buildVer(b, ctx));
     return wrap;
-  }
-
-  function baseDoc() {
-    var file = effBase();
-    if (!file) return null;
-    var key = state.slug + '/' + file;
-    if (snapCache.has(key)) return snapCache.get(key);
-    fetchSnap(file).then(function () { render(); }).catch(function () {});
-    return null;
-  }
-
-  function effBase() {
-    return state.baseFile || (state.history.length ? state.history[0].file : null);
   }
 
   function fetchSnap(file) {
@@ -582,29 +650,10 @@
       });
   }
 
-  function withDeleted(blocks, baseBlocks) {
-    var cur = {};
-    blocks.forEach(function (b) { cur[b.id] = true; });
-    var after = new Map();
-    var anchor = null;
-    baseBlocks.forEach(function (bb) {
-      if (cur[bb.id]) { anchor = bb.id; return; }
-      if (!after.has(anchor)) after.set(anchor, []);
-      after.get(anchor).push(bb);
-    });
-    var out = [];
-    (after.get(null) || []).forEach(function (bb) { out.push({ b: bb, gone: true }); });
-    blocks.forEach(function (b) {
-      out.push({ b: b, gone: false });
-      (after.get(b.id) || []).forEach(function (bb) { out.push({ b: bb, gone: true }); });
-    });
-    return out;
-  }
-
   // ---------------------------------------------------------------- render
   function renderTimeline() {
     if (!panel || !(window.OW && OW.timeline && OW.timeline.render)) return;
-    OW.timeline.render(state.history, { baseFile: effBase(), showFile: state.showFile });
+    OW.timeline.render(state.history, { baseFile: state.cmpFile, showFile: state.showFile });
   }
 
   function renderHeader() {
@@ -614,7 +663,7 @@
     var title = piece && state.doc && state.doc.title ? state.doc.title : (piece ? state.slug : 'Ownwords Lite');
     els.title.textContent = title;
     document.title = piece && state.doc ? title + ' · Ownwords Lite' : 'Ownwords Lite';
-    els.btnChanges.setAttribute('aria-pressed', state.changesOn ? 'true' : 'false');
+    els.title.title = piece && state.dir ? state.dir + '/' + state.slug + '.md' : '';
     els.btnTimeline.setAttribute('aria-pressed', tlOn ? 'true' : 'false');
   }
 
@@ -626,16 +675,56 @@
       b.type = 'button';
       b.addEventListener('click', function () { showVersion(null); });
       els.banner.appendChild(b);
+    } else if (comparing()) {
+      var at = null;
+      state.history.forEach(function (h) { if (h.file === state.cmpFile) at = h.at; });
+      var when = at && window.OW && OW.timeline && OW.timeline.formatTime ? OW.timeline.formatTime(at) : '';
+      els.banner.hidden = false;
+      els.banner.textContent = 'Changes since ' + (when || 'the version you picked') + '. ';
+      var sb = el('button', null, 'Stop comparing');
+      sb.type = 'button';
+      sb.addEventListener('click', function () { setBase(null); });
+      els.banner.appendChild(sb);
     } else {
       els.banner.hidden = true;
       els.banner.textContent = '';
     }
   }
 
+  function renderStale() {
+    var st = state.doc && Array.isArray(state.doc.stale) ? state.doc.stale : [];
+    if (!state.slug || !state.doc || state.notFound || viewing() || comparing() || !st.length) {
+      els.stale.hidden = true;
+      els.stale.textContent = '';
+      return;
+    }
+    els.stale.hidden = false;
+    els.stale.textContent = '';
+    els.stale.appendChild(el('h2', null, 'Versions that no longer match the text'));
+    els.stale.appendChild(el('p', 'note-msg', 'The text changed after these were written, so they are not shown in place.'));
+    st.forEach(function (g) {
+      var opts = Array.isArray(g.options) ? g.options : [];
+      var d = el('details', 'stale-g');
+      d.open = !!state.staleOpen[g.id];
+      d.appendChild(el('summary', null, 'Was: ' + oneLine(g.original || '', 60) + ' (' + opts.length + ' version' + (opts.length === 1 ? '' : 's') + ')'));
+      d.appendChild(el('blockquote', 'stale-orig', String(g.original || '')));
+      var ol = el('ol');
+      opts.forEach(function (o) {
+        var li = el('li', null, String(o.text || ''));
+        if (o.note) li.appendChild(el('span', 'vnote', ' ' + o.note));
+        ol.appendChild(li);
+      });
+      d.appendChild(ol);
+      d.addEventListener('toggle', function () { state.staleOpen[g.id] = d.open; });
+      els.stale.appendChild(d);
+    });
+  }
+
   function renderHome() {
     renderHeader();
     renderBanner();
     els.doc.hidden = true;
+    els.stale.hidden = true;
     els.bar.hidden = true;
     els.strip.hidden = true;
     els.home.hidden = false;
@@ -670,6 +759,7 @@
       els.doc.classList.add('ro');
       els.doc.textContent = '';
       els.doc.appendChild(el('p', 'note-msg', 'This piece was not found. Go back to the list of pieces.'));
+      els.stale.hidden = true;
       els.bar.hidden = true;
       els.strip.hidden = true;
       renderBanner();
@@ -680,34 +770,48 @@
       els.doc.classList.add('ro');
       els.doc.textContent = '';
       els.doc.appendChild(el('p', 'note-msg', 'Loading…'));
+      els.stale.hidden = true;
       return;
     }
 
     var y = window.scrollY;
     normalizePicks();
+    if (hasFb('reconcile')) {
+      OW.feedback.reconcile(liveBlocks().filter(function (b) { return !hasOptions(b); })
+        .map(function (b) { return { id: b.id, text: String(b.text || '') }; }));
+    }
     reconcile();
     renderBanner();
 
     var isView = viewing();
+    var isCmp = comparing();
     var doc = isView ? state.showDoc : state.doc;
     var blocks = Array.isArray(doc.blocks) ? doc.blocks : [];
-    var items = blocks.map(function (b) { return { b: b, gone: false }; });
-    var base = null;
-    if (state.changesOn) {
-      base = baseDoc();
-      if (base && Array.isArray(base.blocks)) items = withDeleted(blocks, base.blocks);
-    }
-    var baseMap = {};
-    if (base && base.blocks) base.blocks.forEach(function (b) { baseMap[b.id] = b; });
-
     var frag = document.createDocumentFragment();
-    items.forEach(function (it) {
-      var b = it.b;
-      var text = (isView || it.gone) ? String(b.text || '') : shownText(b);
-      var ctx = { badge: !isView && !it.gone, diff: !!(state.changesOn && base), gone: it.gone, baseText: null };
-      if (ctx.diff && !it.gone) ctx.baseText = baseMap[b.id] ? String(baseMap[b.id].text || '') : null;
-      frag.appendChild(buildBlock(b, text, ctx));
-    });
+    var snap = null;
+    if (isCmp) {
+      snap = snapCache.get(state.slug + '/' + state.cmpFile) || null;
+      if (!snap) {
+        var cf = state.cmpFile, cs = state.slug;
+        fetchSnap(cf).then(function () { if (cs === state.slug && cf === state.cmpFile) render(); }).catch(function () {});
+      }
+    }
+    if (snap && Array.isArray(snap.blocks) && hasOW('renderDocDiff')) {
+      // Whole-piece compare: file text on both sides, picks are ignored.
+      frag.appendChild(OW.renderDocDiff(snap.blocks, blocks));
+    } else {
+      blocks.forEach(function (b) {
+        var pick = state.picks[b.id] || 0;
+        var c = state.compare[b.id];
+        var ctx = { badge: !isView && !isCmp, marks: false, cmp: false, baseText: null };
+        if (ctx.badge && hasOptions(b) && c && c.on && pick !== c.base) {
+          ctx.cmp = true;
+          ctx.baseText = c.base === 0 ? String(b.text || '') : String(b.options[c.base - 1].text || '');
+        }
+        ctx.marks = !isView && !isCmp && !ctx.cmp;
+        frag.appendChild(buildBlock(b, isView ? String(b.text || '') : shownText(b), ctx));
+      });
+    }
 
     els.doc.hidden = false;
     els.doc.classList.toggle('ro', !interactive());
@@ -732,6 +836,7 @@
       }
     }
     updateSelUI();
+    renderStale();
     renderTimeline();
   }
 
@@ -739,6 +844,7 @@
   function showVersion(file) {
     state.showFile = file || null;
     state.showDoc = null;
+    state.cmpFile = null;
     if (!file) { render(); return; }
     var slug = state.slug;
     fetchSnap(file).then(function (d) {
@@ -748,9 +854,48 @@
   }
 
   function setBase(file) {
-    state.baseFile = file;
-    state.changesOn = true;
+    state.cmpFile = file || null;
+    state.showFile = null;
+    state.showDoc = null;
+    if (file) {
+      var slug = state.slug;
+      fetchSnap(file).then(function () { if (slug === state.slug && state.cmpFile === file) render(); }).catch(function () {});
+    }
     render();
+  }
+
+  // Accept a version of the title paragraph. The server renames the file.
+  async function useTitle(id) {
+    var pick = state.picks[id] || 0;
+    if (!pick || state.titleBusy || viewing() || comparing()) return;
+    var slug = state.slug;
+    state.titleBusy = true;
+    state.titleMsg = '';
+    render();
+    var msg = '';
+    var data = null;
+    try {
+      await flushSave();
+      var r = await fetch('/api/accept/' + encodeURIComponent(slug), {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ group: id, pick: pick, etag: state.etag })
+      });
+      if (r.ok) data = await r.json();
+      else if (r.status === 409) msg = 'The file changed while you were looking. Try again.';
+      else msg = 'Could not rename. Nothing was changed.';
+    } catch (e) {
+      msg = 'Could not rename. Nothing was changed.';
+    }
+    if (slug !== state.slug) return;
+    state.titleBusy = false;
+    state.etag = null;
+    if (data && data.slug && data.slug !== slug) {
+      location.hash = '#' + data.slug; // route() starts the new piece
+      return;
+    }
+    state.titleMsg = msg;
+    render();
+    tick();
   }
 
   // ---------------------------------------------------------------- copy
@@ -823,6 +968,7 @@
     state.notFound = false;
     state.etag = r.headers.get('ETag') || data.etag || null;
     state.doc = data.doc;
+    state.dir = typeof data.dir === 'string' ? data.dir : null;
     state.history = Array.isArray(data.history) ? data.history : [];
     if (first) initFromUi(data.ui);
     if (mouseDown) { pendingRender = true; return; }
@@ -833,6 +979,12 @@
     ui = ui && typeof ui === 'object' ? ui : {};
     var picks = ui.picks && typeof ui.picks === 'object' ? ui.picks : {};
     Object.keys(picks).forEach(function (k) { if (Number.isInteger(picks[k])) state.picks[k] = picks[k]; });
+    var cm = ui.compare && typeof ui.compare === 'object' ? ui.compare : {};
+    Object.keys(cm).forEach(function (k) {
+      var c = cm[k];
+      if (c && typeof c === 'object') state.compare[k] = { on: !!c.on, base: Number.isInteger(c.base) ? c.base : 0 };
+    });
+    if (hasFb('load')) OW.feedback.load(Array.isArray(ui.feedback) ? ui.feedback : []);
     var s = ui.selection;
     if (s && typeof s.text === 'string' && Array.isArray(s.blocks) && s.blocks.length) {
       state.sel = {
@@ -843,7 +995,7 @@
   }
 
   async function tick() {
-    if (busy) return;
+    if (busy || state.titleBusy) return;
     busy = true;
     try {
       if (state.slug) await loadDoc(); else await loadPieces();
@@ -854,6 +1006,7 @@
   function route() {
     var h = decodeURIComponent(location.hash.replace(/^#\/?/, ''));
     var slug = /^[a-z0-9-]+$/.test(h) ? h : null;
+    if (hasFb('closeWhy')) OW.feedback.closeWhy();
     resetState(slug);
     if (h && !slug) { state.slug = h; state.notFound = true; }
     window.scrollTo(0, 0);
@@ -865,7 +1018,7 @@
   }
 
   // ---------------------------------------------------------------- events
-  function inChrome(t) { return !!(t && t.closest && t.closest('#selbar, #strip, #hdr, #timeline, #banner')); }
+  function inChrome(t) { return !!(t && t.closest && t.closest('#selbar, #strip, #hdr, #timeline, #banner, #stale, #fbwhy')); }
 
   function setupEvents() {
     els.doc.addEventListener('mouseover', function (e) {
@@ -882,7 +1035,7 @@
         return;
       }
       mouseDown = true;
-      if (t.closest('.ver')) { e.preventDefault(); return; }
+      if (t.closest('.ver') && !t.closest('select')) { e.preventDefault(); return; }
       if (e.shiftKey && interactive() && els.doc.contains(t)) e.preventDefault();
     });
 
@@ -895,7 +1048,28 @@
       }, 0);
     });
 
+    els.doc.addEventListener('change', function (e) {
+      var sel = e.target.closest && e.target.closest('select.cmp-sel');
+      if (!sel) return;
+      var id = sel.closest('.block').dataset.block;
+      var c = state.compare[id] || (state.compare[id] = { on: true, base: 0 });
+      c.base = Number(sel.value) || 0;
+      scheduleSave();
+      render();
+    });
+
     els.doc.addEventListener('click', function (e) {
+      var tg = e.target.closest('.cmp-toggle');
+      if (tg) {
+        var cid = tg.closest('.block').dataset.block;
+        var cc = state.compare[cid] || (state.compare[cid] = { on: false, base: 0 });
+        cc.on = !cc.on;
+        scheduleSave();
+        render();
+        return;
+      }
+      var tu = e.target.closest('.title-use');
+      if (tu) { useTitle(tu.closest('.block').dataset.block); return; }
       var vb = e.target.closest('.vbtn');
       if (vb) {
         var be = vb.closest('.block');
@@ -906,6 +1080,11 @@
       var gs = window.getSelection();
       if (gs && !gs.isCollapsed) return;
       if (e.target.closest('.ver')) return;
+      var mk = e.target.closest('mark.fb');
+      if (mk && hasFb('rangeOf')) {
+        var r = OW.feedback.rangeOf(mk.dataset.fb);
+        if (r) { setSel('free', { block: r.block, off: r.start }, { block: r.block, off: r.end }); return; }
+      }
       var span = e.target.closest('.s');
       if (!span) { clearSel(); return; }
       var id = span.closest('.block').dataset.block;
@@ -926,6 +1105,8 @@
     });
 
     els.bar.addEventListener('click', function (e) {
+      var act = e.target.closest('button[data-action]');
+      if (act) { if (hasFb('voteSelection')) OW.feedback.voteSelection(act.dataset.action); return; }
       var b = e.target.closest('button[data-scope]');
       if (!b) return;
       if (b.dataset.scope === 'clear') clearSel(); else widen(b.dataset.scope);
@@ -933,10 +1114,6 @@
 
     els.btnRef.addEventListener('click', function () { copy(referenceText(), els.btnRef, 'Copied'); });
     els.btnCopy.addEventListener('click', function () { copy(plainText(), els.btnCopy, 'Copied'); });
-    els.btnChanges.addEventListener('click', function () {
-      state.changesOn = !state.changesOn;
-      render();
-    });
     els.btnTimeline.addEventListener('click', function () {
       tlOn = !tlOn;
       document.body.classList.toggle('tl-open', tlOn);
@@ -951,7 +1128,7 @@
         return;
       }
       if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey &&
-          state.doc && !viewing() && state.slug) {
+          state.doc && !viewing() && !comparing() && state.slug) {
         var t = e.target;
         if (t && /^(input|textarea|select)$/i.test(t.tagName)) return;
         var id = keyTarget();
@@ -977,6 +1154,28 @@
     window.addEventListener('hashchange', route);
   }
 
+  // ---------------------------------------------------------------- feedback host
+  // The selection as one target per block: offsets into the text shown at that version.
+  function fbSelection() {
+    var s = state.sel;
+    if (!s || !s.a || !s.b || !interactive()) return null;
+    var L = liveBlocks();
+    var ia = liveIndex(s.a.block), ib = liveIndex(s.b.block);
+    if (ia < 0 || ib < 0) return null;
+    var targets = [];
+    for (var i = ia; i <= ib; i++) {
+      var b = L[i];
+      var c = state.compare[b.id];
+      var pick = state.picks[b.id] || 0;
+      if (hasOptions(b) && c && c.on && pick !== c.base) continue; // diff blocks carry no marks
+      var t = shownText(b);
+      var start = i === ia ? s.a.off : 0;
+      var end = i === ib ? s.b.off : t.length;
+      if (end > start) targets.push({ block: b.id, version: pick, start: start, end: end });
+    }
+    return targets.length ? { text: s.text, targets: targets } : null;
+  }
+
   // ---------------------------------------------------------------- start
   function start() {
     panel = el('aside');
@@ -987,6 +1186,12 @@
       OW.timeline.init(panel, { onBase: setBase, onShow: showVersion });
     } else {
       panel.textContent = 'Timeline is not available.';
+    }
+    if (hasFb('init')) {
+      OW.feedback.init({
+        bar: els.bar, doc: els.doc,
+        host: { selection: fbSelection, changed: function () { scheduleSave(); render(); } }
+      });
     }
     setupEvents();
     route();

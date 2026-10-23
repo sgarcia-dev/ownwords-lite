@@ -8,13 +8,13 @@
 <link rel="icon" href="data:,">
 <link rel="stylesheet" href="style.css">
 <link rel="stylesheet" href="diff.css">
+<link rel="stylesheet" href="feedback.css">
 </head>
 <body>
 <header id="hdr">
   <a id="back" href="#" hidden>&lsaquo; Pieces</a>
   <h1 id="title">Ownwords Lite</h1>
   <nav id="actions" hidden>
-    <button type="button" id="btn-changes" aria-pressed="false">Changes</button>
     <button type="button" id="btn-timeline" aria-pressed="false">Timeline</button>
     <button type="button" id="btn-copy">Copy text</button>
   </nav>
@@ -24,6 +24,7 @@
   <section id="home" hidden></section>
   <div id="banner" hidden></div>
   <article id="doc" hidden></article>
+  <section id="stale" hidden></section>
 </main>
 
 <div id="selbar" role="toolbar" aria-label="Selection size" hidden>
@@ -31,6 +32,8 @@
   <button type="button" data-scope="paragraph">Paragraph</button>
   <button type="button" data-scope="section">Section</button>
   <button type="button" data-scope="all">All</button>
+  <button type="button" class="fb-btn" data-action="like" aria-label="Like">&#128077;</button>
+  <button type="button" class="fb-btn" data-action="dislike" aria-label="Dislike">&#128078;</button>
   <button type="button" data-scope="clear" aria-label="Clear selection">&times;</button>
 </div>
 
@@ -41,6 +44,7 @@
 
 <script src="diff.js"></script>
 <script src="timeline.js"></script>
+<script src="feedback.js"></script>
 <script src="app.js"></script>
 </body>
 </html>
