@@ -88,9 +88,11 @@
     li.appendChild(el('div', 'ow-tl-note', item.note ? item.note : 'Edited'));
 
     var actions = el('div', 'ow-tl-actions');
-    actions.appendChild(button('Compare', 'ow-tl-compare', function () {
-      if (handlers.onBase) handlers.onBase(file);
-    }, isBase));
+    if (!isCurrent) {
+      actions.appendChild(button(isBase ? 'Stop comparing' : 'Compare', 'ow-tl-compare', function () {
+        if (handlers.onBase) handlers.onBase(isBase ? null : file);
+      }, isBase));
+    }
     actions.appendChild(button('View', 'ow-tl-view', function () {
       if (handlers.onShow) handlers.onShow(file);
     }, isShown));

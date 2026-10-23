@@ -128,3 +128,23 @@
   color: var(--tl-bg);
 }
 .ow-tl-live { border-color: var(--tl-accent); color: var(--tl-accent); }
+
+/* Whole-piece diff */
+.ow-docdiff { --dd-same: var(--muted, #6f675e); }
+.ow-docdiff .ow-row {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  padding-left: 10px;
+  border-left: 3px solid transparent;
+}
+.ow-docdiff .ow-same { color: var(--dd-same); }
+.ow-docdiff .ow-added { border-left-color: var(--ow-ins-fg); }
+.ow-docdiff .ow-removed { border-left-color: var(--ow-del-fg); }
+.ow-docdiff .ow-changed { border-left-color: var(--accent, #3f6fa8); color: var(--fg, inherit); }
+.ow-docdiff .ow-added ins,
+.ow-docdiff .ow-removed del { display: inline; }
+.ow-docdiff .ow-nochange { color: var(--dd-same); font-style: italic; }
+@media (prefers-color-scheme: dark) {
+  .ow-docdiff { --dd-same: var(--muted, #a39b90); }
+  .ow-docdiff .ow-changed { border-left-color: var(--accent, #8fb4e3); }
+}
