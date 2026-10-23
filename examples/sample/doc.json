@@ -1,0 +1,73 @@
+{
+  "title": "Why I stopped checking email first",
+  "blocks": [
+    {
+      "id": "b1",
+      "kind": "h1",
+      "text": "Why I stopped checking email first"
+    },
+    {
+      "id": "b2",
+      "kind": "h2",
+      "text": "The problem"
+    },
+    {
+      "id": "b3",
+      "kind": "p",
+      "text": "For years I treated email as the start of my workday. It felt responsible. Someone might need me, so I should look right away. I also told myself that a clear inbox meant a clear head, even though the inbox never stayed clear for long."
+    },
+    {
+      "id": "b4",
+      "kind": "p",
+      "text": "I used to start every morning by opening my email. Within ten minutes I was answering other people's questions and my own plans were gone. By noon I felt busy but had nothing to show for it.",
+      "options": [
+        {
+          "text": "I used to open my email before anything else. Ten minutes later I was answering other people's questions, and my own plans were forgotten. By noon I felt busy but had little to show.",
+          "note": "Tighter"
+        },
+        {
+          "text": "Every morning began in my inbox. Within ten minutes I was solving other people's problems, and my own plans were gone. By noon I was tired and had nothing finished.",
+          "note": "More direct"
+        },
+        {
+          "text": "I used to start each morning with email. Ten minutes in, I was busy with everyone else's questions and my own plans had slipped away. By noon I had nothing to show for it.",
+          "note": "Gentler"
+        }
+      ]
+    },
+    {
+      "id": "b5",
+      "kind": "h2",
+      "text": "What I do now"
+    },
+    {
+      "id": "b6",
+      "kind": "p",
+      "text": "Now I write for the first hour. The phone stays in another room and the inbox stays closed. I pick one thing that matters and work on it until it is done or the hour is up. Some days that is a report. Other days it is a hard decision I have been avoiding."
+    },
+    {
+      "id": "b7",
+      "kind": "p",
+      "text": "Nothing bad has happened. People who need me urgently call, and everyone else waits a few hours. Most replies are better after a clear head and a finished task. I also send fewer messages now, because I answer fewer questions that were never really mine."
+    },
+    {
+      "id": "b8",
+      "kind": "p",
+      "text": "If you try it, start small. Give yourself thirty minutes for a week. Notice how the rest of the day feels, then decide if it is worth keeping. You can always go back to the old way. I never have."
+    }
+  ],
+  "log": [
+    {
+      "at": "2026-10-23T09:00:00.000Z",
+      "note": "Started"
+    },
+    {
+      "at": "2026-10-23T09:06:00.000Z",
+      "note": "Shortened intro, kept his tone"
+    },
+    {
+      "at": "2026-10-23T09:12:00.000Z",
+      "note": "Three options for the morning paragraph"
+    }
+  ]
+}
