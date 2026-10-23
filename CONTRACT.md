@@ -5,7 +5,7 @@ Design and reasons: /Users/sgarcia/agents/specs/ownwords/tasks/2026-10-23--markd
 
 ## Files
 
-`<dir>` is `node server.js [dir]`, else `OWNWORDS_DIR`, else `~/Documents/Ownwords`.
+`<dir>` is `node server.js [dir]`, else `OWNWORDS_DIR`, else `~/Documents/Ownwords Lite`.
 
 | Path | Writer |
 |---|---|

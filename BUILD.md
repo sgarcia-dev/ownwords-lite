@@ -20,7 +20,7 @@ Architecture and reasons: /Users/sgarcia/agents/specs/ownwords/tasks/2026-10-23-
    `{ group: b.id, pick, etag: state.etag }`, not p2's 0-based `option`.
 2. `/api/pieces` stays a plain array. `dir` is only in `/api/doc`.
 3. The server must keep any extra keys the page writes in ui.json (`compare`, `feedback`): it stores the POST body as is (after checking it is a JSON object, max 1 MB).
-4. Default dir `~/Documents/Ownwords`. `OWNWORDS_LITE_HOME` is gone.
+4. Default dir `~/Documents/Ownwords Lite`. `OWNWORDS_LITE_HOME` is gone.
 5. Versions are append-only for the agent (skill rule). Marks key on the pick index.
 6. Plain English UI copy, no em dashes. No new dependencies. No build step.
 

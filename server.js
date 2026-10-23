@@ -10,7 +10,7 @@ import {
   replaceTitle, replaceRange, historyNotes, SNAP, snapAt, snapName,
 } from './lib/md.js';
 
-const DIR = path.resolve(process.argv[2] || process.env.OWNWORDS_DIR || path.join(os.homedir(), 'Documents', 'Ownwords'));
+const DIR = path.resolve(process.argv[2] || process.env.OWNWORDS_DIR || path.join(os.homedir(), 'Documents', 'Ownwords Lite'));
 const PORT = Number(process.env.PORT ?? 4646);
 const PUBLIC = path.resolve(process.env.OWNWORDS_LITE_PUBLIC || path.join(path.dirname(fileURLToPath(import.meta.url)), 'public'));
 const SLUG = /^[a-z0-9-]+$/;
