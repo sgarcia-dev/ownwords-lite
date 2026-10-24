@@ -12,27 +12,29 @@ change. You edit the files; the page updates by itself. File formats:
 
 ## Files
 
-`<dir>` is the one folder that holds all pieces. The server picks it in this
-order: a folder argument, `OWNWORDS_DIR`, the first line of `~/.ownwords-lite`,
-then `~/Documents/Ownwords Lite`. `GET /api/doc/<slug>` returns it as `dir`.
+`<dir>` is the one visible folder that holds all pieces, `~/Desktop/Ownwords`
+unless the user chose another (the server reads it from the one-line file
+`~/.ownwords-lite`). `<id>` is a piece's file name without `.md`.
 
-- `<dir>/<slug>.md`: the piece. The first `# ` line is the title. You edit it.
-- `<dir>/.ownwords/<slug>/versions.json`: pending versions and the log. You edit it.
-- `<dir>/.ownwords/<slug>/ui.json`: selection, picks, compare, feedback. Only the page writes it. You read it.
-- `<dir>/.ownwords/<slug>/history/`: snapshots. The server writes them.
+- `<dir>/<id>.md`: the piece. Any `.md` file in `<dir>` is a piece, including ones the user drops in. The first `# ` line is the title. You edit it.
+- `<dir>/.ownwords/<id>/versions.json`: open version groups and the log. You edit it. Keep it small.
+- `<dir>/.ownwords/<id>/ui.json`: selection, picks, feedback. Only the page writes it. You read it.
+- `<dir>/.ownwords/<id>/closed.json`: past groups with every option and what won. The server writes it. Read it only before new versions for the same passage.
+- `<dir>/.ownwords/<id>/history/`: snapshots. The server writes them.
+
+Do not call `GET /api/doc` to read a piece (large); read the files.
 
 ## Start
-0. First piece ever (no `~/.ownwords-lite` file and no server running): ask once
-   where to keep pieces, in one short question with these choices:
-   `~/Documents/Ownwords Lite` (default), `~/Desktop/Ownwords Lite`,
-   `~/Downloads/Ownwords Lite`, or a folder they name. Write the chosen absolute
-   path as the only line of `~/.ownwords-lite`. Never ask again; if they later
-   want another folder, rewrite that file and restart the server.
-1. Slug from the title: lowercase, `a-z0-9-` only.
-2. Write `<dir>/<slug>.md`: `# Title`, then their text. Keep their paragraphs and headings.
-3. Write `versions.json`: `{ "groups": [], "log": [{ "at": <iso>, "note": "Started" }] }`.
-4. Check the server: `curl -s http://127.0.0.1:4646/api/pieces`. If it fails, start `node /Users/sgarcia/src/ownwords-lite/server.js` in the background (it reads `~/.ownwords-lite` itself).
-5. Open `http://127.0.0.1:4646/#<slug>`.
+0. First piece ever (no `~/.ownwords-lite` file): ask once where to keep pieces:
+   `~/Desktop/Ownwords` (default), `~/Documents/Ownwords`, `~/Downloads/Ownwords`,
+   or a folder they name. Write the absolute path as the only line of
+   `~/.ownwords-lite`. Never ask again.
+1. **New text:** id from the title: lowercase, `a-z0-9-`. Write `<dir>/<id>.md` (`# Title`, then their text, paragraphs and headings kept) and `versions.json` `{ "groups": [], "log": [{ "at": <iso>, "note": "Started" }] }`.
+   **A file they name or drop in:** if it is in `<dir>`, use it as is. If it is elsewhere, copy it into `<dir>` and say so.
+   **Resume ("resume polishing X"):** find the matching file in `<dir>` and go on from its files. Nothing else is needed.
+   **Several pieces at once** (two articles from one ramble): one file each. Keep a ramble as its own file if they want it kept.
+2. Check the server: `curl -s http://127.0.0.1:4646/api/pieces`. If it fails, start `node /Users/sgarcia/src/ownwords-lite/server.js` in the background.
+3. Open `http://127.0.0.1:4646/#<id>` (URL-encode the id).
 
 ## Each turn
 1. Read `ui.json` first.
@@ -48,9 +50,11 @@ then `~/Documents/Ownwords Lite`. `GET /api/doc/<slug>` returns it as `dir`.
 - **New versions:** add a group to `versions.json`: `{ "id": "g<next>", "original": "<exact current text of the paragraph(s), blank line between>", "options": [{ "text", "note" }] }`. `note` is 1 to 3 words. Ids are never reused. A sentence selection gets options that are the whole paragraph with only that sentence changed.
 - **More versions:** append to that group's `options`. Never reorder or delete options: marks point at them by number. To start fresh, say so and make a new group.
 - **Use the feedback:** before writing versions, read all marks for that group. Keep what is liked (especially score 2), drop what is disliked (especially -2), follow the notes. Say in one line what you kept and dropped.
-- **Picking a paragraph version:** the page has "Use this version" and "Drop the other versions" buttons. If the user says "take 3" in chat instead: replace the group's original in `<slug>.md` with that option's text, move the group from `groups` to `closed` as `{ id, original, options, result: "used", pick: 2, at }` (pick = badge number minus one), and log `Used version 3 of "<first words>…"`. "Keep mine" / "drop these" is the same with `result: "dropped"`, `pick: 0`, and no file change.
-- **`closed`:** past groups with every option and the outcome. Never delete it. Read it before new versions for the same passage: it shows what they chose and rejected.
-- **Titles:** a group whose original is the `# ` line; options are plain titles. The user accepts with the page's "Use this title" button, which renames the file. Do not rename files yourself.
+- **Picking a version** ("take 3", "keep mine", "use the second title"): call the server, do not edit by hand:
+  `curl -s -X POST http://127.0.0.1:4646/api/accept/<id> -H 'content-type: application/json' -d '{"group":"g1","pick":2}'`
+  `pick` = badge number minus one (version 3 -> 2); `pick: 0` drops the drafts and keeps the text. It updates the file, closes the group, logs it, and for a title renames the file (the reply gives the new id).
+- **Whole-structure versions:** one group whose original is the whole body after the title (headings included); each option is a full reordered or rewritten body.
+- **Titles:** a group whose original is the `# ` line; options are plain titles. Picking one (button or the accept call) renames the file and its sidecar together. Never rename files yourself.
 - **Stale groups:** if the user edits a paragraph by hand, its group no longer matches and the page lists it under the text. Rebuild it from the new text if they still want versions.
 - Keep their words. Light touch. Change only what they asked.
 - Before writing, re-read the file if the user may have edited it. Never overwrite their hand edits.
