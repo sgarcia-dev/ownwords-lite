@@ -5,6 +5,9 @@ HERE=$(cd "$(dirname "$0")" && pwd -P)
 REPO=$(cd "$HERE/.." && pwd -P)
 NODE=$(command -v node) || { echo "FAIL need node on PATH to run these tests"; exit 1; }
 T=$(cd "$(mktemp -d)" && pwd -P)
+# Servers started here must not write to the real home (the server keeps ~/.ownwords-lite).
+# So every run gets a temp HOME; the real Node is resolved once and passed as OWNWORDS_NODE.
+TH="$T/home"; mkdir -p "$TH"
 PORTS=
 FAILS=0
 
@@ -36,10 +39,10 @@ printf '#!/bin/sh\necho "$@" >> "%s"\n' "$BLOG" > "$STUB"
 chmod +x "$STUB"
 : > "$BLOG"
 
-# run_launcher <port> <folder> [VAR=value ...]: runs with a bare environment, so it must find Node by itself.
+# run_launcher <port> <folder> [VAR=value ...]: runs with a bare environment and a temp HOME.
 run_launcher() {
   port=$1; folder=$2; shift 2
-  env -i HOME="$HOME" PATH=/usr/bin:/bin PORT="$port" OWNWORDS_IDLE_MS=0 OWNWORDS_BROWSER="$STUB" "$@" \
+  env -i HOME="$TH" PATH=/usr/bin:/bin OWNWORDS_NODE="$NODE" PORT="$port" OWNWORDS_IDLE_MS=0 OWNWORDS_BROWSER="$STUB" "$@" \
     /bin/sh "$HERE/open-ownwords.sh" "$folder"
 }
 wait_log_lines() {  # wait_log_lines <n>: until the stub browser log has n lines (it runs in the background)
@@ -87,7 +90,7 @@ if [ "$(uname)" = Darwin ]; then
   [ -f "$APP/Contents/Resources/applet.icns" ]; check $? "5 app has applet.icns"
   /usr/bin/codesign -v "$APP" 2>/dev/null; check $? "5 codesign -v passes"
   P5=$(freeport); PORTS="$PORTS $P5"; REAL5=$(cd "$B5" && pwd -P)
-  OUT=$(env -i HOME="$HOME" PATH=/usr/bin:/bin PORT="$P5" OWNWORDS_IDLE_MS=0 OWNWORDS_BROWSER="$STUB" "$APP/Contents/MacOS/applet" 2>&1); RC=$?
+  OUT=$(env -i HOME="$TH" PATH=/usr/bin:/bin OWNWORDS_NODE="$NODE" PORT="$P5" OWNWORDS_IDLE_MS=0 OWNWORDS_BROWSER="$STUB" "$APP/Contents/MacOS/applet" 2>&1); RC=$?
   check $RC "5 app runs: exit 0 ($OUT)"
   [ "$(info "$P5" dir)" = "$REAL5" ]; check $? "5 the app serves its own folder"
   sh "$R5/launcher/build.sh" >/dev/null 2>&1; [ $? -ne 0 ]; check $? "5 build.sh without arguments fails"
