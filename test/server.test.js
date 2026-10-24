@@ -8,7 +8,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
-let dir, pub, child, base;
+let dir, pub, home, child, base;
 
 const mdPath = (slug) => path.join(dir, slug + '.md');
 const side = (slug, ...p) => path.join(dir, '.ownwords', slug, ...p);
@@ -22,7 +22,8 @@ const readC = async (slug) => JSON.parse(await fs.readFile(side(slug, 'closed.js
 const exists = (f) => fs.stat(f).then(() => true, () => false);
 const get = (p, headers = {}) => fetch(base + p, { headers });
 const getDoc = async (slug) => (await get('/api/doc/' + slug)).json();
-const post = (p, body) => fetch(base + p, { method: 'POST', body: typeof body === 'string' ? body : JSON.stringify(body) });
+const JSON_HEADERS = { 'content-type': 'application/json' };
+const post = (p, body) => fetch(base + p, { method: 'POST', headers: JSON_HEADERS, body: typeof body === 'string' ? body : JSON.stringify(body) });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // fetch() would tidy "..", so send traversal paths raw.
@@ -32,14 +33,15 @@ const raw = (p) => new Promise((resolve, reject) => {
 });
 
 const start = (args, env) => new Promise((resolve, reject) => {
-  const proc = spawn(process.execPath, ['server.js', ...args], { cwd: root, env: { ...process.env, OWNWORDS_LITE_PUBLIC: pub, OWNWORDS_LITE_NO_OPEN: '1', PORT: '0', ...env } });
+  const proc = spawn(process.execPath, ['server.js', ...args], { cwd: root, env: { ...process.env, OWNWORDS_LITE_PUBLIC: pub, OWNWORDS_LITE_NO_OPEN: '1', PORT: '0', OWNWORDS_IDLE_MS: '0', HOME: home, ...env } });
   let out = '';
   proc.stdout.on('data', (d) => { out += d; const m = out.match(/http:\/\/127\.0\.0\.1:\d+/); if (m) resolve({ proc, url: m[0] }); });
   proc.on('exit', (c) => reject(new Error(`server exited ${c}`)));
 });
 
 before(async () => {
-  dir = await fs.mkdtemp(path.join(os.tmpdir(), 'ow-lite-'));
+  dir = await fs.mkdtemp(path.join(os.tmpdir(), 'ow lite ünï-')); // a space and non-ASCII on purpose
+  home = await fs.mkdtemp(path.join(os.tmpdir(), 'ow-home-')); // never touch the real ~/.ownwords-lite
   pub = path.join(dir, 'public-probe');
   await fs.mkdir(pub);
   await put('alpha', '# Alpha\n\nHello.\n');
@@ -53,6 +55,7 @@ before(async () => {
 after(async () => {
   child?.kill();
   await fs.rm(dir, { recursive: true, force: true });
+  await fs.rm(home, { recursive: true, force: true });
 });
 
 test('lists pieces newest first, title from first h1, ignores dot files and non-md files', async () => {
@@ -413,7 +416,7 @@ test('reveal: 200 for the .md and a snapshot (no Finder in tests), 404 or 400 fo
   assert.equal(d.canReveal, process.platform === 'darwin');
   if (process.platform !== 'darwin') return t.skip('macOS only');
   assert.equal((await post('/api/reveal/alpha', {})).status, 200);
-  assert.equal((await fetch(base + '/api/reveal/alpha', { method: 'POST' })).status, 200);
+  assert.equal((await fetch(base + '/api/reveal/alpha', { method: 'POST', headers: JSON_HEADERS })).status, 200);
   assert.equal((await post('/api/reveal/alpha', { file: d.history[0].file })).status, 200);
   assert.equal((await post('/api/reveal/alpha', { file: '20200101-000000-000.md' })).status, 404);
   assert.equal((await post('/api/reveal/alpha', { file: '../../beta.md' })).status, 400);
@@ -490,7 +493,7 @@ test('bad slugs 400, traversal blocked', async () => {
 });
 
 test('static files get the right content type', async () => {
-  for (const [name, type] of [['index.html', 'text/html'], ['a.css', 'text/css'], ['a.js', 'text/javascript'], ['a.json', 'application/json'], ['a.svg', 'image/svg+xml']]) {
+  for (const [name, type] of [['index.html', 'text/html'], ['a.css', 'text/css'], ['a.js', 'text/javascript'], ['a.json', 'application/json'], ['a.svg', 'image/svg+xml'], ['a.webmanifest', 'application/manifest+json'], ['a.png', 'image/png']]) {
     await fs.writeFile(path.join(pub, name), 'x');
     const res = await get(name === 'index.html' ? '/' : '/' + name);
     assert.equal(res.status, 200);
@@ -499,15 +502,7 @@ test('static files get the right content type', async () => {
   assert.equal((await get('/nope.txt')).status, 404);
 });
 
-test('port in use prints a message and exits 1; dir argument beats OWNWORDS_DIR', async () => {
-  const port = new URL(base).port;
-  const second = spawn(process.execPath, ['server.js', dir], { cwd: root, env: { ...process.env, PORT: port } });
-  let err = '';
-  second.stderr.on('data', (d) => { err += d; });
-  const code = await new Promise((r) => second.on('exit', r));
-  assert.equal(code, 1);
-  assert.match(err, /already in use/);
-
+test('dir argument beats OWNWORDS_DIR', async () => {
   const other = await fs.mkdtemp(path.join(os.tmpdir(), 'ow-lite-other-'));
   const envDir = path.join(other, 'from-env'); // must stay uncreated
   const argDir = path.join(other, 'from-arg');
@@ -523,4 +518,197 @@ test('port in use prints a message and exits 1; dir argument beats OWNWORDS_DIR'
     proc.kill();
     await fs.rm(other, { recursive: true, force: true });
   }
+});
+
+// ---- lifecycle, instructions file, host and content-type checks ----
+
+const exitOf = (proc) => new Promise((r) => (proc.exitCode !== null ? r(proc.exitCode) : proc.on('exit', r)));
+const freePort = () => new Promise((resolve) => {
+  const s = http.createServer().listen(0, '127.0.0.1', () => { const { port } = s.address(); s.close(() => resolve(port)); });
+});
+const tmpDir = (name) => fs.mkdtemp(path.join(os.tmpdir(), name));
+const rmAll = (...d) => Promise.all(d.map((x) => fs.rm(x, { recursive: true, force: true })));
+// Like start(), but also collects stdout and stderr and keeps the exit code.
+const spawnServer = (args, env = {}) => {
+  const proc = spawn(process.execPath, ['server.js', ...args], { cwd: root, env: { ...process.env, OWNWORDS_LITE_NO_OPEN: '1', PORT: '0', OWNWORDS_IDLE_MS: '0', HOME: home, ...env } });
+  const o = { proc, out: '', err: '', url: null };
+  o.ready = new Promise((r) => { o.onReady = r; });
+  proc.stdout.on('data', (d) => { o.out += d; const m = o.out.match(/http:\/\/127\.0\.0\.1:\d+/); if (m && !o.url && /Ownwords Lite: http/.test(o.out)) { o.url = m[0]; o.onReady(m[0]); } });
+  proc.stderr.on('data', (d) => { o.err += d; });
+  o.exit = exitOf(proc);
+  return o;
+};
+const within = (p, ms, what) => Promise.race([p, sleep(ms).then(() => { throw new Error('timeout: ' + what); })]);
+
+test('GET /api/info names the app, the real folder and the pid', async () => {
+  const body = await (await get('/api/info')).json();
+  assert.deepEqual(Object.keys(body).sort(), ['app', 'dir', 'pid']);
+  assert.equal(body.app, 'ownwords-lite');
+  assert.equal(body.dir, await fs.realpath(dir));
+  assert.equal(body.pid, child.pid);
+});
+
+test('POST /api/stop needs its header, then exits 0 and frees the port', async () => {
+  const d = await tmpDir('ow-stop-');
+  const a = spawnServer([d]);
+  try {
+    const url = await within(a.ready, 5000, 'start');
+    const port = new URL(url).port;
+    const no = await fetch(url + '/api/stop', { method: 'POST', headers: JSON_HEADERS, body: '{}' });
+    assert.equal(no.status, 403);
+    assert.equal((await fetch(url + '/api/info')).status, 200);
+    assert.equal((await fetch(url + '/api/stop')).status, 405);
+    const ok = await fetch(url + '/api/stop', { method: 'POST', headers: { ...JSON_HEADERS, 'x-ownwords': 'stop' }, body: '{}' });
+    assert.equal(ok.status, 200);
+    assert.deepEqual(await ok.json(), { ok: true, dir: d });
+    assert.equal(await within(a.exit, 5000, 'exit'), 0);
+    assert.match(a.out, /stopped \(stopped by request\)/);
+    const b = spawnServer([d], { PORT: port });
+    try { assert.equal(await within(b.ready, 5000, 'restart on the same port'), url); } finally { b.proc.kill(); await b.exit; }
+  } finally { a.proc.kill(); await rmAll(d); }
+});
+
+test('SIGTERM stops cleanly with exit 0', async () => {
+  const d = await tmpDir('ow-term-');
+  const a = spawnServer([d]);
+  try {
+    await within(a.ready, 5000, 'start');
+    a.proc.kill('SIGTERM');
+    assert.equal(await within(a.exit, 5000, 'exit'), 0);
+  } finally { a.proc.kill(); await rmAll(d); }
+});
+
+test('second start: same folder is quiet exit 0, another program is exit 1', async () => {
+  const d = await tmpDir('ow-second-');
+  const port = await freePort();
+  const a = spawnServer([d], { PORT: String(port) });
+  try {
+    await within(a.ready, 5000, 'start');
+    const b = spawnServer([d], { PORT: String(port) });
+    assert.equal(await within(b.exit, 8000, 'second exit'), 0);
+    assert.match(b.out, /already running/);
+    assert.equal((await fetch(`http://127.0.0.1:${port}/api/info`)).status, 200); // the first one is still up
+    a.proc.kill();
+    await a.exit;
+    const other = http.createServer((q, r) => r.end('hi'));
+    await new Promise((r) => other.listen(port, '127.0.0.1', r));
+    try {
+      const c = spawnServer([d], { PORT: String(port) });
+      assert.equal(await within(c.exit, 8000, 'other-program exit'), 1);
+      assert.match(c.err, /another program/);
+    } finally { other.close(); }
+  } finally { a.proc.kill(); await rmAll(d); }
+});
+
+test('second start on another folder takes the port from our server', async () => {
+  const [d1, d2] = [await tmpDir('ow-take1-'), await tmpDir('ow-take2-')];
+  const port = await freePort();
+  const a = spawnServer([d1], { PORT: String(port) });
+  let b;
+  try {
+    await within(a.ready, 5000, 'start A');
+    assert.equal((await (await fetch(`http://127.0.0.1:${port}/api/info`)).json()).dir, await fs.realpath(d1));
+    b = spawnServer([d2], { PORT: String(port) });
+    await within(b.ready, 8000, 'B ready');
+    assert.equal(await within(a.exit, 5000, 'A exit'), 0);
+    assert.equal((await (await fetch(`http://127.0.0.1:${port}/api/info`)).json()).dir, await fs.realpath(d2));
+  } finally { a.proc.kill(); b?.proc.kill(); await rmAll(d1, d2); }
+});
+
+test('idle stop: exits 0 with no *.tmp left; requests keep it alive; /api/info does not', async () => {
+  const d = await tmpDir('ow-idle-');
+  try {
+    const a = spawnServer([d], { OWNWORDS_IDLE_MS: '300' });
+    await within(a.ready, 5000, 'start');
+    assert.equal(await within(a.exit, 3000, 'idle exit'), 0);
+    assert.match(a.out, /stopped \(idle/);
+    const tmps = [];
+    const walk = async (p) => { for (const e of await fs.readdir(p, { withFileTypes: true })) { const f = path.join(p, e.name); if (e.isDirectory()) await walk(f); else if (f.endsWith('.tmp')) tmps.push(f); } };
+    await walk(d);
+    assert.deepEqual(tmps, []);
+
+    const b = spawnServer([d], { OWNWORDS_IDLE_MS: '600' });
+    const url = await within(b.ready, 5000, 'start B');
+    for (let i = 0; i < 15; i++) { assert.equal((await fetch(url + '/api/pieces')).status, 200); await sleep(100); } // 1.5 s > 600 ms
+    assert.equal(b.proc.exitCode, null);
+    assert.equal(await within(b.exit, 4000, 'B idle exit'), 0);
+
+    const c = spawnServer([d], { OWNWORDS_IDLE_MS: '600' });
+    const curl = await within(c.ready, 5000, 'start C');
+    let alive = true;
+    c.exit.then(() => { alive = false; });
+    for (let i = 0; i < 40 && alive; i++) { await fetch(curl + '/api/info').catch(() => {}); await sleep(100); }
+    assert.equal(alive, false, 'polling /api/info must not keep the server alive');
+    assert.equal(await c.exit, 0);
+  } finally { await rmAll(d); }
+});
+
+test('OWNWORDS.md: written from the template, never a piece, user file kept, stale one rewritten', async () => {
+  const d = await tmpDir('ow instr ünï-');
+  const file = path.join(d, 'OWNWORDS.md');
+  const readyFile = async () => { for (let i = 0; i < 50; i++) { const t = await fs.readFile(file, 'utf8').catch(() => null); if (t !== null) return t; await sleep(100); } throw new Error('no OWNWORDS.md'); };
+  try {
+    let a = spawnServer([d]);
+    const url = await within(a.ready, 5000, 'start');
+    const text = await readyFile();
+    assert.ok(text.startsWith('<!-- Generated by Ownwords'));
+    assert.ok(text.includes(d));
+    assert.ok(text.includes(root));
+    assert.ok(!text.includes('{{'));
+    assert.deepEqual(await (await fetch(url + '/api/pieces')).json(), []);
+    assert.equal((await fetch(url + '/api/doc/OWNWORDS')).status, 400);
+    assert.equal((await fetch(url + '/api/ui/OWNWORDS', { method: 'POST', headers: JSON_HEADERS, body: '{}' })).status, 400);
+    a.proc.kill(); await a.exit;
+
+    await fs.writeFile(file, 'mine');                       // the user's own file stays
+    a = spawnServer([d]);
+    const url2 = await within(a.ready, 5000, 'restart 1');
+    assert.equal(await fs.readFile(file, 'utf8'), 'mine');
+    assert.match(a.out, /Kept your OWNWORDS\.md/);
+    assert.deepEqual((await (await fetch(url2 + '/api/pieces')).json()).map((p) => p.slug), ['OWNWORDS']); // and it is a normal piece
+    a.proc.kill(); await a.exit;
+
+    await fs.writeFile(file, '﻿<!-- Generated by Ownwords old -->\njunk');  // stale generated file is rewritten
+    a = spawnServer([d]);
+    await within(a.ready, 5000, 'restart 2');
+    assert.equal(await fs.readFile(file, 'utf8'), text);
+    a.proc.kill(); await a.exit;
+  } finally { await rmAll(d); }
+});
+
+test('~/.ownwords-lite: line 2 gets the app folder, line 1 stays, nothing is made if the file is missing', async () => {
+  const h = await tmpDir('ow-home2-'), d = await tmpDir('ow-d2-');
+  const f = path.join(h, '.ownwords-lite');
+  try {
+    let a = spawnServer([d], { HOME: h });
+    await within(a.ready, 5000, 'start 1');
+    assert.equal(await fs.stat(f).catch(() => null), null);
+    a.proc.kill(); await a.exit;
+    await fs.writeFile(f, '~/Desktop/Mine\n');
+    a = spawnServer([d], { HOME: h });
+    await within(a.ready, 5000, 'start 2');
+    assert.equal(await fs.readFile(f, 'utf8'), `~/Desktop/Mine\n${root}\n`);
+    a.proc.kill(); await a.exit;
+    await fs.writeFile(f, '~/Desktop/Mine\n/old/place\n');
+    a = spawnServer([d], { HOME: h });
+    await within(a.ready, 5000, 'start 3');
+    assert.equal(await fs.readFile(f, 'utf8'), `~/Desktop/Mine\n${root}\n`);
+    a.proc.kill(); await a.exit;
+  } finally { await rmAll(h, d); }
+});
+
+test('Host must be this machine; every POST needs content-type application/json', async () => {
+  const { port } = new URL(base);
+  const status = (headers, method = 'GET', p = '/api/pieces') => new Promise((resolve, reject) => {
+    const q = http.request({ host: '127.0.0.1', port, path: p, method, headers }, (res) => { res.resume(); resolve(res.statusCode); });
+    q.on('error', reject); q.end(method === 'POST' ? '{}' : undefined);
+  });
+  assert.equal(await status({ host: `127.0.0.1:${port}` }), 200);
+  assert.equal(await status({ host: `localhost:${port}` }), 200);
+  assert.equal(await status({ host: `evil.example:${port}` }), 403);
+  assert.equal(await status({ host: 'localhost' }), 403);
+  assert.equal(await status({ host: `evil.example:${port}` }, 'GET', '/'), 403);
+  assert.equal(await status({ host: `127.0.0.1:${port}` }, 'POST', '/api/ui/alpha'), 415);
+  assert.equal(await status({ host: `127.0.0.1:${port}`, 'content-type': 'text/plain' }, 'POST', '/api/ui/alpha'), 415);
+  assert.equal(await status({ host: `127.0.0.1:${port}`, 'content-type': 'application/json; charset=utf-8' }, 'POST', '/api/ui/alpha'), 200);
 });
