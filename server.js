@@ -26,7 +26,8 @@ function pickDir() {
 const DIR = path.resolve(pickDir());
 const PORT = Number(process.env.PORT ?? 4646);
 const PUBLIC = path.resolve(process.env.OWNWORDS_LITE_PUBLIC || path.join(path.dirname(fileURLToPath(import.meta.url)), 'public'));
-const SLUG = /^[a-z0-9-]+$/;
+// A piece id is a file name without .md: not empty, no leading dot, no slash, no control characters.
+const validId = (id) => typeof id === 'string' && id !== '' && !id.startsWith('.') && !/[\/\\\x00-\x1f\x7f]/.test(id);
 const TYPES = {
   '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8', '.json': 'application/json; charset=utf-8',
@@ -35,6 +36,7 @@ const TYPES = {
 const SIDE = (slug) => path.join(DIR, '.ownwords', slug);
 const MD = (slug) => path.join(DIR, slug + '.md');
 const VFILE = (slug) => path.join(SIDE(slug), 'versions.json');
+const CFILE = (slug) => path.join(SIDE(slug), 'closed.json');
 
 // slug -> { key, mdKey, updated, text, vtext, vraw, versions, etag, doc, history: [{ file, at }] }
 const good = new Map();
@@ -114,7 +116,7 @@ const refresh = (slug) => withLock(slug, () => doRefresh(slug));
 
 async function slugs() {
   const items = await fs.readdir(DIR, { withFileTypes: true }).catch(() => []);
-  return items.filter((d) => d.isFile() && d.name.endsWith('.md') && SLUG.test(d.name.slice(0, -3))).map((d) => d.name.slice(0, -3));
+  return items.filter((d) => d.isFile() && d.name.endsWith('.md') && validId(d.name.slice(0, -3))).map((d) => d.name.slice(0, -3));
 }
 
 const send = (res, status, body, headers = {}) => {
@@ -166,13 +168,13 @@ async function swapMd(slug, newSlug, text) {
 // Use one option. A title group renames the piece. Any other group replaces its paragraphs.
 async function accept(req, slug) {
   const b = await readObject(req);
-  if (typeof b.group !== 'string' || !Number.isInteger(b.pick) || b.pick < 0 || typeof b.etag !== 'string') {
-    throw fail(400, 'need group, pick (0 or more) and etag');
+  if (typeof b.group !== 'string' || !Number.isInteger(b.pick) || b.pick < 0 || (b.etag !== undefined && typeof b.etag !== 'string')) {
+    throw fail(400, 'need group and pick (0 or more); etag is optional but must be a string');
   }
   return withLock(slug, async () => {
     const e = await doRefresh(slug);
     if (!e) throw fail(404, 'no such piece');
-    if (e.etag !== b.etag) throw fail(409, 'changed');
+    if (b.etag !== undefined && e.etag !== b.etag) throw fail(409, 'changed'); // no etag: no stale check
     const { paras } = parseParas(e.text);
     const g = e.versions.groups.find((x) => x.id === b.group);
     const f = g && matchGroups(paras, e.versions.groups).found.get(g.id);
@@ -196,19 +198,28 @@ async function accept(req, slug) {
       newText = replaceRange(e.text, paras, f.first, f.count, opt.text.trim());
       note = `Used version ${b.pick + 1} of "${words}…"` + (opt.note ? ` (${opt.note})` : '');
     }
+    // closed.json holds the closed groups. An old versions.json may still have a closed array: move it over.
+    const v = isObject(e.vraw) ? e.vraw : {};
+    const raw = await fs.readFile(CFILE(slug), 'utf8').catch(() => null);
+    let past = [];
+    if (raw !== null) {
+      try { past = JSON.parse(raw); } catch { past = null; }
+      if (!Array.isArray(past)) throw fail(500, 'closed.json is not a list');
+    }
     if ((await probe(slug)).key !== e.key) throw fail(409, 'changed'); // an editor or the agent wrote meanwhile
     if (newText !== null) await swapMd(slug, newSlug, newText); // a drop leaves the .md alone
-    const v = isObject(e.vraw) ? e.vraw : {};
     const at = new Date().toISOString();
+    const { closed: old, ...rest } = v; // versions.json keeps only groups and log (and unknown keys)
     const out = {
-      ...v, // keeps closed and any unknown keys
+      ...rest,
       groups: (Array.isArray(v.groups) ? v.groups : []).filter((x) => x?.id !== g.id),
-      closed: [...(Array.isArray(v.closed) ? v.closed : []), {
-        id: g.id, original: g.original, options: g.options, result: drop ? 'dropped' : 'used', pick: b.pick, at,
-      }],
       log: [...(Array.isArray(v.log) ? v.log : []), { at, note }],
     };
     // On failure there is no rollback: the group just shows as stale.
+    const closed = [...past, ...(Array.isArray(old) ? old : []), {
+      id: g.id, original: g.original, options: g.options, result: drop ? 'dropped' : 'used', pick: b.pick, at,
+    }];
+    await writeAtomic(CFILE(newSlug), JSON.stringify(closed, null, 2) + '\n').catch(() => { throw fail(500, 'saved the text but not closed.json'); });
     await writeAtomic(VFILE(newSlug), JSON.stringify(out, null, 2) + '\n').catch(() => { throw fail(500, 'saved the text but not versions.json'); });
     if (newSlug !== slug) { good.delete(slug); await refresh(newSlug); } else await doRefresh(slug);
     return reply;
@@ -260,7 +271,9 @@ async function reveal(req, slug) {
 }
 
 async function api(req, res, parts, query) {
-  const [, kind, slug, file] = parts; // ['', 'doc', slug, file]
+  const [, kind, rawSlug, file] = parts; // ['', 'doc', slug, file]
+  let slug = rawSlug;
+  try { if (slug) slug = decodeURIComponent(slug); } catch { slug = ''; }
   if (kind === 'pieces' && req.method === 'GET') {
     const list = [];
     for (const s of await slugs()) {
@@ -270,7 +283,7 @@ async function api(req, res, parts, query) {
     return send(res, 200, list.sort((a, b) => b.updated.localeCompare(a.updated)));
   }
   if (!['doc', 'history', 'ui', 'accept', 'restore', 'reveal'].includes(kind)) return send(res, 404, { error: 'not found' });
-  if (!slug || !SLUG.test(slug)) return send(res, 400, { error: 'bad slug' });
+  if (!validId(slug)) return send(res, 400, { error: 'bad slug' });
   if (kind === 'doc' && req.method === 'GET') {
     const e = await refresh(slug);
     if (!e) return send(res, 404, { error: 'no such piece' });

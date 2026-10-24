@@ -18,6 +18,7 @@ const putV = async (slug, v) => {
   await fs.writeFile(side(slug, 'versions.json'), typeof v === 'string' ? v : JSON.stringify(v));
 };
 const readV = async (slug) => JSON.parse(await fs.readFile(side(slug, 'versions.json'), 'utf8'));
+const readC = async (slug) => JSON.parse(await fs.readFile(side(slug, 'closed.json'), 'utf8'));
 const exists = (f) => fs.stat(f).then(() => true, () => false);
 const get = (p, headers = {}) => fetch(base + p, { headers });
 const getDoc = async (slug) => (await get('/api/doc/' + slug)).json();
@@ -44,8 +45,7 @@ before(async () => {
   await put('alpha', '# Alpha\n\nHello.\n');
   await sleep(20);
   await put('beta', 'No heading here.\n');
-  await put('Bad Name', '# Nope\n');
-  await put('CAPS', '# Nope\n');
+  await put('.hidden', '# Nope\n');
   await fs.writeFile(path.join(dir, 'notes.txt'), 'nope');
   ({ proc: child, url: base } = await start([dir]));
 });
@@ -55,7 +55,7 @@ after(async () => {
   await fs.rm(dir, { recursive: true, force: true });
 });
 
-test('lists pieces newest first, title from first h1, ignores non-slug and non-md files', async () => {
+test('lists pieces newest first, title from first h1, ignores dot files and non-md files', async () => {
   const list = await (await get('/api/pieces')).json();
   assert.ok(Array.isArray(list));
   assert.deepEqual(list.map((p) => [p.slug, p.title]), [['beta', 'beta'], ['alpha', 'Alpha']]);
@@ -200,7 +200,9 @@ test('title accept: renames .md and sidecar, rewrites the line, removes group, l
   const v = await readV('a-better-title');
   assert.deepEqual(v.groups, []);
   assert.equal(v.log.at(-1).note, 'Title: A Better Title!');
-  assert.equal(v.closed[0].result, 'used');
+  assert.equal('closed' in v, false);
+  assert.equal((await readC('a-better-title'))[0].result, 'used'); // closed.json moved with the sidecar
+  assert.equal(await exists(side('oldname', 'closed.json')), false);
   const nd = await getDoc('a-better-title');
   assert.equal(nd.doc.title, 'A Better Title!');
   assert.deepEqual(nd.doc.stale, []);
@@ -243,11 +245,13 @@ test('paragraph accept: replaces a 3-paragraph group with a 2-paragraph option a
   assert.deepEqual(v.groups, []);
   assert.deepEqual(v.log.map((l) => l.note), ['earlier', 'Used version 2 of "One. Two. Three.…" (tighter)']);
   assert.equal(v.extra, 'kept');
-  assert.equal(v.closed.length, 1);
-  assert.deepEqual({ ...v.closed[0], at: 0 }, {
+  assert.equal('closed' in v, false);
+  const c = await readC('para');
+  assert.equal(c.length, 1);
+  assert.deepEqual({ ...c[0], at: 0 }, {
     id: 'g1', original: 'One.\n\nTwo.\n\nThree.', options: [{ text: 'First.\n\nSecond.', note: 'tighter' }], result: 'used', pick: 1, at: 0,
   });
-  assert.ok(Date.parse(v.closed[0].at));
+  assert.ok(Date.parse(c[0].at));
   const nd = await getDoc('para');
   assert.deepEqual(nd.doc.blocks.map((b) => b.text), ['Para', 'First.', 'Second.', 'Tail.']);
   assert.equal(nd.history.length, 2);
@@ -269,11 +273,13 @@ test('drop: pick 0 closes the group, leaves the .md and history alone, keeps unk
   const v = await readV('dropme');
   assert.deepEqual(v.groups, []);
   assert.equal(v.extra, 'kept');
-  assert.equal(v.closed.length, 2);
-  assert.equal(v.closed[0].id, 'old');
-  assert.equal(v.closed[1].result, 'dropped');
-  assert.equal(v.closed[1].pick, 0);
-  assert.deepEqual(v.closed[1].options, [{ text: 'Uno.', note: '' }]);
+  assert.equal('closed' in v, false); // an old closed array moves to closed.json
+  const c = await readC('dropme');
+  assert.equal(c.length, 2);
+  assert.equal(c[0].id, 'old');
+  assert.equal(c[1].result, 'dropped');
+  assert.equal(c[1].pick, 0);
+  assert.deepEqual(c[1].options, [{ text: 'Uno.', note: '' }]);
   assert.equal(v.log.at(-1).note, 'Dropped other versions of "One two three four five six…"');
   const nd = await getDoc('dropme');
   assert.equal(nd.history.length, 1);
@@ -288,7 +294,7 @@ test('drop on a title group: no rename, group closed as dropped', async () => {
   assert.equal(await fs.readFile(mdPath('keepname'), 'utf8'), '# Old Name\n\nBody.\n');
   assert.equal(await exists(mdPath('a-better-title-2')), false);
   const v = await readV('keepname');
-  assert.equal(v.closed[0].result, 'dropped');
+  assert.equal((await readC('keepname'))[0].result, 'dropped');
   assert.match(v.log.at(-1).note, /^Dropped other versions of "# Old Name…"$/);
 });
 
@@ -303,8 +309,60 @@ test('use then another use: closed grows, log has the notes', async () => {
   const d2 = await getDoc('twice');
   assert.equal((await post('/api/accept/twice', { group: 'g2', pick: 1, etag: d2.etag })).status, 200);
   const v = await readV('twice');
-  assert.deepEqual(v.closed.map((c) => c.id), ['g1', 'g2']);
+  assert.deepEqual((await readC('twice')).map((c) => c.id), ['g1', 'g2']);
   assert.deepEqual(v.log.map((l) => l.note), ['Used version 2 of "Alpha.…" (short)', 'Used version 2 of "Beta.…"']);
+});
+
+test('accept without etag skips the stale check; a wrong etag is still 409; closed.json appends', async () => {
+  await put('noetag', '# No Etag\n\nOne.\n\nTwo.\n');
+  await putV('noetag', { groups: [
+    { id: 'g1', original: 'One.', options: [{ text: 'Uno.' }] },
+    { id: 'g2', original: 'Two.', options: [{ text: 'Dos.' }] },
+  ], log: [] });
+  await getDoc('noetag');
+  assert.equal((await post('/api/accept/noetag', { group: 'g1', pick: 1, etag: '"stale"' })).status, 409);
+  assert.equal((await post('/api/accept/noetag', { group: 'g1', pick: 1, etag: 5 })).status, 400);
+  assert.equal((await post('/api/accept/noetag', { group: 'g1', pick: 1 })).status, 200);
+  assert.equal((await post('/api/accept/noetag', { group: 'g2', pick: 0 })).status, 200);
+  assert.equal(await fs.readFile(mdPath('noetag'), 'utf8'), '# No Etag\n\nUno.\n\nTwo.\n');
+  assert.deepEqual((await readC('noetag')).map((c) => [c.id, c.result]), [['g1', 'used'], ['g2', 'dropped']]);
+  assert.deepEqual(Object.keys(await readV('noetag')).sort(), ['groups', 'log']);
+});
+
+test('a file with spaces and capitals is a piece: list, get, ui, accept, title rename', async () => {
+  await put('My Draft', 'No heading here.\n\nOne.\n');
+  await putV('My Draft', { groups: [{ id: 'g1', original: 'One.', options: [{ text: 'Uno.' }] }], log: [] });
+  const list = await (await get('/api/pieces')).json();
+  const me = list.find((x) => x.slug === 'My Draft');
+  assert.equal(me.title, 'My Draft');
+  const url = (kind) => `/api/${kind}/${encodeURIComponent('My Draft')}`;
+  const d = await (await get(url('doc'))).json();
+  assert.equal(d.doc.title, 'My Draft');
+  assert.equal((await post(url('ui'), { picks: { g1: 1 } })).status, 200);
+  assert.ok(await exists(side('My Draft', 'ui.json')));
+  assert.equal((await post(url('accept'), { group: 'g1', pick: 1, etag: d.etag })).status, 200);
+  assert.equal(await fs.readFile(mdPath('My Draft'), 'utf8'), 'No heading here.\n\nUno.\n');
+  assert.equal((await readC('My Draft'))[0].id, 'g1');
+  // A title accept renames to the slug of the title and moves the sidecar.
+  await put('Big Title', '# Old\n\nBody.\n');
+  await putV('Big Title', { groups: [{ id: 'g1', original: '# Old', options: [{ text: 'Fresh Start' }] }], log: [] });
+  const d2 = await (await get('/api/doc/' + encodeURIComponent('Big Title'))).json();
+  const r = await post('/api/accept/' + encodeURIComponent('Big Title'), { group: 'g1', pick: 1, etag: d2.etag });
+  assert.deepEqual(await r.json(), { slug: 'fresh-start', title: 'Fresh Start' });
+  assert.equal(await exists(mdPath('Big Title')), false);
+  assert.equal(await exists(side('Big Title')), false);
+  assert.equal((await readC('fresh-start'))[0].result, 'used');
+});
+
+test('odd names: dot files, slashes and traversal are not pieces', async () => {
+  const list = await (await get('/api/pieces')).json();
+  assert.equal(list.some((x) => x.slug.startsWith('.')), false);
+  assert.equal((await get('/api/doc/%2Ehidden')).status, 400);
+  assert.equal((await get('/api/doc/a%2Fb')).status, 400);
+  assert.equal((await get('/api/doc/..%2F..%2Fetc')).status, 400);
+  assert.equal((await get('/api/doc/bad%00name')).status, 400);
+  assert.equal((await get('/api/doc/%E0%A4%A')).status, 400); // broken escape
+  assert.equal((await post('/api/accept/a%2Fb', { group: 'g1', pick: 0 })).status, 400);
 });
 
 test('restore: writes the snapshot back, logs it, makes a new history row', async () => {
@@ -403,12 +461,12 @@ test('accept errors: stale etag 409, bad pick 400, stale group 404, no piece 404
   assert.equal(await code({ ...ok, pick: -1 }), 400);
   assert.equal(await code({ ...ok, pick: 2 }), 400);
   assert.equal(await code({ ...ok, pick: 1.5 }), 400);
-  assert.equal(await code({ group: 'g1', pick: 1 }), 400);
+  assert.equal(await code({ group: 'g1' }), 400);
   assert.equal(await code('nope'), 400);
   assert.equal(await code({ ...ok, group: 'g2' }), 404); // stale group
   assert.equal(await code({ ...ok, group: 'g9' }), 404);
   assert.equal((await post('/api/accept/nothere', ok)).status, 404);
-  assert.equal((await post('/api/accept/Bad_Slug', ok)).status, 400);
+  assert.equal((await post('/api/accept/.dot', ok)).status, 400);
   assert.equal((await get('/api/accept/errs')).status, 405);
   assert.equal(await fs.readFile(mdPath('errs'), 'utf8'), '# Errs\n\nOne.\n'); // nothing changed
   assert.equal((await readV('errs')).groups.length, 2);
@@ -416,10 +474,10 @@ test('accept errors: stale etag 409, bad pick 400, stale group 404, no piece 404
 });
 
 test('bad slugs 400, traversal blocked', async () => {
-  assert.equal((await get('/api/doc/Bad_Slug')).status, 400);
-  assert.equal((await get('/api/doc/a.b')).status, 400);
-  assert.equal((await post('/api/ui/UP', {})).status, 400);
-  assert.equal((await get('/api/history/bad slug/x.md')).status, 400);
+  assert.equal((await get('/api/doc/Bad_Slug')).status, 404); // any file name is a piece id now
+  assert.equal((await get('/api/doc/.a')).status, 400);
+  assert.equal((await post('/api/ui/UP', {})).status, 404);
+  assert.equal((await get('/api/history/.bad/x.md')).status, 400);
   assert.equal((await get('/api/doc/..%2f..%2fetc')).status, 400);
   await fs.writeFile(path.join(dir, 'secret.txt'), 'secret'); // sits next to public-probe
   for (const p of ['/../secret.txt', '/%2e%2e/secret.txt', '/..%2fsecret.txt', '/..%2f..%2fetc%2fpasswd']) {

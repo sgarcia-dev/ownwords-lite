@@ -9,12 +9,14 @@ Design and reasons: /Users/sgarcia/agents/specs/ownwords/tasks/2026-10-23--markd
 
 | Path | Writer |
 |---|---|
-| `<dir>/<slug>.md` | the user and the agent. The first `# ` line is the title. |
-| `<dir>/.ownwords/<slug>/versions.json` | the agent |
-| `<dir>/.ownwords/<slug>/ui.json` | the page, through the server |
-| `<dir>/.ownwords/<slug>/history/<YYYYMMDD-HHMMSS-mmm>.md` | the server |
+| `<dir>/<id>.md` | the user and the agent. The first `# ` line is the title. |
+| `<dir>/.ownwords/<id>/versions.json` | the agent |
+| `<dir>/.ownwords/<id>/closed.json` | the server |
+| `<dir>/.ownwords/<id>/ui.json` | the page, through the server |
+| `<dir>/.ownwords/<id>/history/<YYYYMMDD-HHMMSS-mmm>.md` | the server |
 
-- Slug: `[a-z0-9-]+`. Other names in `<dir>` are ignored.
+- Any Markdown file dropped in `<dir>` is a piece: `*.md`, the name does not start with `.` and has no `/` or control characters. Spaces, capitals and Unicode are fine. The id is the file name without `.md`. Other names in `<dir>` are ignored. A file with no `# ` line works: the title is the id.
+- The API and docs still say `slug` for the id. A title accept renames the piece to `slugify(title)` (`[a-z0-9-]+`), so renamed pieces get a plain slug. The page and agents must encodeURIComponent the id in URLs.
 - One writer per file. Two exceptions: accept (see HTTP) writes the .md, renames it and its folder, and edits versions.json. Restore writes the .md and adds a log entry to versions.json.
 - Code: `lib/md.js` (pure parsing, matching, slugs), `server.js`, `migrate.js` (old `doc.json` layout to this one), `public/`.
 
@@ -23,9 +25,16 @@ Design and reasons: /Users/sgarcia/agents/specs/ownwords/tasks/2026-10-23--markd
 ```json
 { "groups": [ { "id": "g1", "original": "<exact paragraphs, blank line between>",
                 "options": [ { "text": "", "note": "" } ] } ],
-  "log": [ { "at": "<ISO time>", "note": "" } ],
-  "closed": [ { "id": "g1", "original": "", "options": [ { "text": "", "note": "" } ],
-                "result": "used|dropped", "pick": 2, "at": "<ISO time>" } ] }
+  "log": [ { "at": "<ISO time>", "note": "" } ] }
+```
+
+## closed.json
+
+A JSON array, written by the server only (accept). It keeps versions.json small for agents to read.
+
+```json
+[ { "id": "g1", "original": "", "options": [ { "text": "", "note": "" } ],
+    "result": "used|dropped", "pick": 2, "at": "<ISO time>" } ]
 ```
 
 - `original` must match the .md paragraphs it replaces (see Paragraph rules).
@@ -33,7 +42,7 @@ Design and reasons: /Users/sgarcia/agents/specs/ownwords/tasks/2026-10-23--markd
 - Ids are never reused. The agent only appends: new groups, new options, new log entries.
 - Title group: `original` is the `# ` line, options are plain titles.
 - A group whose `original` no longer matches is stale. It is listed in `doc.stale`, not shown in the text.
-- `closed` is written by the server only (accept). Each closed group is appended with `result` `used` (`pick` n is `options[n-1]`) or `dropped` (`pick` 0). The page never reads it, `cleanVersions` ignores it, and every server write keeps it and any other unknown key. The agent leaves it alone.
+- closed.json: each accepted group is appended with `result` `used` (`pick` n is `options[n-1]`) or `dropped` (`pick` 0). The page never reads it. The agent leaves it alone. The file lives in the sidecar folder, so a title rename moves it. An old versions.json that still has a `closed` array: accept moves that array into closed.json (before the new entry) and removes it from versions.json. Every server write keeps other unknown keys in versions.json.
 - Bad entries are dropped (`cleanVersions`). A file that does not parse keeps the last good one.
 
 ## ui.json
@@ -59,7 +68,7 @@ Written by the page. The server stores the POST body as is (a JSON object, max 1
 
 Server: `127.0.0.1:4646`, env `PORT`. Static files from `public/` (`OWNWORDS_LITE_PUBLIC` overrides).
 
-**GET /api/pieces** returns `[{ slug, title, updated }]`, newest first. `title` is the first `# ` text, else the slug. `updated` is the .md mtime (ISO).
+**GET /api/pieces** returns `[{ slug, title, updated }]`, newest first (`slug` is the id). `title` is the first `# ` text, else the id. `updated` is the .md mtime (ISO).
 
 **GET /api/doc/:slug** returns (404 `{error:"no such piece"}`, 304 on matching If-None-Match):
 ```json
@@ -81,19 +90,19 @@ Server: `127.0.0.1:4646`, env `PORT`. Static files from `public/` (`OWNWORDS_LIT
 
 **POST /api/ui/:slug**: body is the full ui.json object. 404 if the .md is missing. Written by temp file plus rename. Returns `{ ok: true }`. No snapshot, no etag change.
 
-**POST /api/accept/:slug**: body `{ "group": "g1", "pick": 2, "etag": "<etag of the last GET>" }`. `pick` is 1-based: `n` uses `options[n-1]`. `pick` 0 drops the group (keeps the .md text, nothing else changes). All inside the per-piece lock, files written by temp file plus rename.
+**POST /api/accept/:slug**: body `{ "group": "g1", "pick": 2, "etag": "<etag of the last GET>" }`. `etag` is optional: missing means no stale check (agents can call it with curl). Present and different gives 409. `pick` is 1-based: `n` uses `options[n-1]`. `pick` 0 drops the group (keeps the .md text, nothing else changes). All inside the per-piece lock, files written by temp file plus rename.
 - Title group (exactly the title paragraph), pick 1 or more: rewrites the `# ` line with the option as a plain title, renames the .md and its folder to the new slug (`-2`, `-3` on a clash), removes the group, logs `Title: <new>`. Returns `{ slug, title }`.
 - Other group, pick 1 or more: replaces the group's paragraphs (first start to last end) with the option text, removes the group, logs `Used version <pick+1> of "<first 6 words of original>…" (<option note>)` (no parentheses when the note is empty). Returns `{ slug }` (unchanged).
 - Drop (pick 0, any group including the title): the .md is not written, no rename, no snapshot. The group is removed and logs `Dropped other versions of "<first 6 words of original>…"`. Returns `{ slug }`.
-- Every accept appends `{ id, original, options, result, pick, at }` to `closed` in versions.json (creates the array if missing).
-- 400: bad JSON, missing fields, `pick` below 0 or out of range, empty title after cleaning. 404: no piece, group missing or stale. 409 `{ "error": "changed" }`: etag differs or the file changed during the write. The page then reloads.
-- The group is removed from `groups` and added to `closed`. ui.json is not touched; the page drops picks, compare and feedback for it.
+- Every accept appends `{ id, original, options, result, pick, at }` to closed.json (creates the file if missing; a closed.json that is not a JSON array gives 500 and nothing is written).
+- 400: bad JSON, missing fields, `pick` below 0 or out of range, empty title after cleaning. 404: no piece, group missing or stale. 409 `{ "error": "changed" }`: etag given and differs, or the file changed during the write. The page then reloads.
+- The group is removed from `groups` and added to closed.json. ui.json is not touched; the page drops picks, compare and feedback for it.
 
 **POST /api/restore/:slug**: body `{ "file": "<history[].file>", "etag": "<etag of the last GET>" }`. `file` is checked like GET /api/history (must match `<YYYYMMDD-HHMMSS-mmm>.md`, else 400). 404: no piece or no such snapshot. 409 `{ "error": "changed" }`: etag differs. Inside the per-piece lock it adds the log entry `Restored <HH:MM local time of the snapshot>` to versions.json, writes the snapshot text to the .md (never renames), then refreshes, which makes a new snapshot carrying that note. Returns `{ ok: true }`.
 
 **POST /api/reveal/:slug**: body `{ "file"?: "<history[].file>" }` (an empty body is fine). No `file` reveals the .md, with `file` that history snapshot. Runs `open -R <path>` on macOS and returns `{ ok: true }`. 400 bad `file`, 404 missing file or piece, 501 off macOS. Env `OWNWORDS_LITE_NO_OPEN=1` skips the `open` call and still returns 200 (tests).
 
-Slugs not matching `[a-z0-9-]+` give 400. Path traversal is impossible.
+An id that is empty, starts with `.`, or has `/`, `\` or a control character gives 400, as does a broken percent escape. The server decodes the id from the URL once. Path traversal is impossible.
 
 ## Paragraph rules (`parseParas`)
 
