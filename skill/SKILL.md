@@ -28,7 +28,8 @@ Do not call `GET /api/doc` to read a piece (large); read the files.
 0. First piece ever (no `~/.ownwords-lite` file): ask once where to keep pieces:
    `~/Desktop/Ownwords` (default), `~/Documents/Ownwords`, `~/Downloads/Ownwords`,
    or a folder they name. Write the absolute path as the only line of
-   `~/.ownwords-lite`. Never ask again.
+   `~/.ownwords-lite`. Never ask again. If the chosen folder already holds
+   another app's files (for example the old Ownwords app's `~/Documents/Ownwords`), use `<folder> Lite` instead.
 1. **New text:** id from the title: lowercase, `a-z0-9-`. Write `<dir>/<id>.md` (`# Title`, then their text, paragraphs and headings kept) and `versions.json` `{ "groups": [], "log": [{ "at": <iso>, "note": "Started" }] }`.
    **A file they name or drop in:** if it is in `<dir>`, use it as is. If it is elsewhere, copy it into `<dir>` and say so.
    **Resume ("resume polishing X"):** find the matching file in `<dir>` and go on from its files. Nothing else is needed.
