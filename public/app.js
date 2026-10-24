@@ -30,6 +30,7 @@
   var selTimer = null;
   var hoverMark = null;
   var fails = 0;
+  var netErr = false; // set by poll() when a fetch itself fails (server gone)
   var pendingUi = {}; // slug -> latest ui body that could not be saved yet
 
   function resetState(slug) {
@@ -1085,8 +1086,13 @@
   function handleNativeLater() { /* fallback copy changes the native selection; restore model view */ render(); }
 
   // ---------------------------------------------------------------- polling
+  // fetch for the poll: remember that the failure was the network, not our own code
+  function poll(url, opts) {
+    return fetch(url, opts).catch(function (e) { netErr = true; throw e; });
+  }
+
   async function loadPieces() {
-    var r = await fetch('/api/pieces', { cache: 'no-store' });
+    var r = await poll('/api/pieces', { cache: 'no-store' });
     if (!r.ok || state.slug) return;
     var list = await r.json();
     var key = JSON.stringify(list);
@@ -1101,7 +1107,7 @@
     var slug = state.slug;
     var headers = {};
     if (state.etag) headers['If-None-Match'] = state.etag;
-    var r = await fetch('/api/doc/' + encodeURIComponent(slug), { headers: headers, cache: 'no-store' });
+    var r = await poll('/api/doc/' + encodeURIComponent(slug), { headers: headers, cache: 'no-store' });
     if (slug !== state.slug) return;
     if (r.status === 304) return;
     if (r.status === 404 || r.status === 400) {
@@ -1154,9 +1160,17 @@
       els.offline.hidden = true;
       flushPending();
     } catch (e) {
-      fails++; // two misses in a row (about 2 s) show the notice
-      if (fails >= 2) els.offline.hidden = false;
+      if (netErr) {
+        fails++; // two misses in a row (about 2 s) show the notice
+        if (fails >= 2) els.offline.hidden = false;
+      } else {
+        // the server answered; our own code failed, so show it in the console
+        fails = 0;
+        els.offline.hidden = true;
+        console.error(e);
+      }
     }
+    netErr = false;
     busy = false;
   }
 
@@ -1287,6 +1301,12 @@
 
     els.btnRef.addEventListener('click', function () { copy(referenceText(), els.btnRef, 'Copied'); });
     els.btnCopy.addEventListener('click', function () { copy(plainText(), els.btnCopy, 'Copied'); });
+    if (window.matchMedia) {
+      var narrow = window.matchMedia('(max-width: 600px)');
+      var setPromptLabel = function () { delete els.btnPrompt.dataset.label; els.btnPrompt.textContent = narrow.matches ? 'Prompt' : 'Copy prompt'; };
+      setPromptLabel();
+      if (narrow.addEventListener) narrow.addEventListener('change', setPromptLabel);
+    }
     els.btnPrompt.addEventListener('click', function () { if (state.dir) copy(promptText(), els.btnPrompt, 'Copied'); });
     els.btnReveal.addEventListener('click', function () { reveal(null, els.btnReveal); });
     els.btnTimeline.addEventListener('click', function () {

@@ -334,8 +334,12 @@ body.tl-open #timeline { transform: none; visibility: visible; box-shadow: var(-
 @media (max-width: 600px) {
   body { font-size: 18px; line-height: 1.65; }
   #hdr { padding: 0 10px; gap: 8px; }
+  /* A piece is open: title row, then the buttons on their own row, so nothing is cut off */
+  :root:has(#actions:not([hidden])) { --hdr: 88px; }
+  #hdr:has(#actions:not([hidden])) { flex-wrap: wrap; align-content: center; row-gap: 8px; }
+  #actions:not([hidden]) { flex-basis: 100%; }
   #actions { gap: 4px; }
-  #actions button { padding: 7px 8px; font-size: 12.5px; }
+  #actions button { padding: 7px 6px; font-size: 12.5px; }
   #back { font-size: 13px; }
   #offline { font-size: 13px; padding: 10px 12px; }
   #home, #doc, #stale { padding-left: 16px; padding-right: 16px; }
