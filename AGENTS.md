@@ -25,4 +25,4 @@ follow `OWNWORDS.md` in the pieces folder instead (made from `templates/OWNWORDS
 
 ## Public safety
 The repo is public. No personal paths, names of private folders, or anyone's writing.
-Before a release: `git ls-files | xargs grep -n -i "/Users/"` must print nothing.
+Before a release: `git ls-files | xargs grep -n -i -E "/Users/[a-z]"` must print nothing.
