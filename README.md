@@ -69,3 +69,7 @@ sh launcher/test.sh
 - [docs/devlog.md](docs/devlog.md): what changed, by date.
 
 Built with AI agents under the author's direction.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
