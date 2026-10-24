@@ -125,6 +125,10 @@ button { font: inherit; color: inherit; }
 #doc:not(.ro) .s { cursor: pointer; }
 #doc:not(.ro) .s:hover { background: var(--hover); }
 #doc:not(.ro) .s.sel { background: var(--sel); }
+/* A feedback mark has its own hover and selection. It is split per sentence, so every piece gets the class. */
+mark.fb.fb-hover { background: var(--hover); }
+mark.fb.fb-sel { background: var(--sel); }
+#doc:not(.ro) .s:has(mark.fb:hover):hover:not(.sel) { background: transparent; }
 #doc ::selection { background: var(--sel); }
 
 /* Version badge */
@@ -159,7 +163,7 @@ button { font: inherit; color: inherit; }
 .vnote { font-style: italic; }
 
 /* Compare, title, code */
-.cmp-toggle, .title-use {
+.cmp-toggle, .ver-use, .ver-drop {
   font-family: inherit;
   font-size: 12px;
   line-height: 1;
@@ -170,10 +174,10 @@ button { font: inherit; color: inherit; }
   color: inherit;
   cursor: pointer;
 }
-.cmp-toggle:hover, .title-use:hover { background: var(--hover); color: var(--fg); }
+.cmp-toggle:hover, .ver-use:hover, .ver-drop:hover { background: var(--hover); color: var(--fg); }
 .cmp-toggle[aria-pressed="true"] { background: var(--sel); border-color: transparent; color: var(--fg); }
-.title-use { color: var(--accent); border-color: var(--accent); }
-.title-use:disabled { opacity: 0.6; cursor: default; }
+.ver-use { color: var(--accent); border-color: var(--accent); }
+.ver-use:disabled, .ver-drop:disabled { opacity: 0.6; cursor: default; }
 .cmp-label { font-variant-numeric: tabular-nums; }
 .cmp-sel {
   font-family: inherit;
@@ -320,3 +324,8 @@ body.tl-open #timeline { transform: none; visibility: visible; box-shadow: var(-
   .block.k-h1 .text > * { font-size: 1.65em; }
   .block.k-h2 .text > * { font-size: 1.35em; }
 }
+
+/* Timeline copy and message */
+.ow-tl-copy { margin: 0 0 10px; font-size: 12.5px; line-height: 1.45; color: var(--muted); }
+.ow-tl-msg { margin: 0 0 10px; font-size: 12.5px; color: #b3402a; }
+@media (prefers-color-scheme: dark) { .ow-tl-msg { color: #f0937e; } }

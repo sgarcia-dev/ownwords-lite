@@ -6,7 +6,7 @@
   var $ = function (id) { return document.getElementById(id); };
   var els = {
     hdr: $('hdr'), back: $('back'), title: $('title'), actions: $('actions'),
-    btnTimeline: $('btn-timeline'), btnCopy: $('btn-copy'),
+    btnTimeline: $('btn-timeline'), btnCopy: $('btn-copy'), btnReveal: $('btn-reveal'),
     home: $('home'), banner: $('banner'), doc: $('doc'), bar: $('selbar'),
     strip: $('strip'), stripText: $('strip-text'), btnRef: $('btn-ref'), stale: $('stale')
   };
@@ -28,12 +28,14 @@
   var ignoreUntil = 0;
   var saveTimer = null;
   var selTimer = null;
+  var hoverMark = null;
 
   function resetState(slug) {
     state = {
       slug: slug, etag: null, doc: null, history: [], notFound: false,
       picks: {}, sel: null, anchor: null, hoverId: null,
-      cmpFile: null, compare: {}, dir: null, titleBusy: false, titleMsg: '', staleOpen: {},
+      cmpFile: null, compare: {}, dir: null, canReveal: false, accBusy: false, accId: null, accMsg: '',
+      tlBusy: false, tlMsg: '', staleOpen: {},
       showFile: null, showDoc: null, pieces: null, piecesKey: ''
     };
     if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; }
@@ -164,9 +166,10 @@
     return { a: { block: L[first].id, off: 0 }, b: { block: L[last].id, off: shownText(L[last]).length } };
   }
 
-  function setSel(scope, a, b, native) {
+  function setSel(scope, a, b, native, mark) {
     if (cmp(a, b) > 0) { var t = a; a = b; b = t; }
     var s = { scope: scope, a: a, b: b, native: !!native };
+    if (mark) s.mark = mark;
     fillSel(s);
     if (!s.text.trim()) return;
     state.sel = s;
@@ -316,6 +319,7 @@
           scope: state.sel.scope, blocks: state.sel.blocks, text: state.sel.text,
           showing: state.sel.showing, at: state.sel.at
         };
+        if (state.sel.mark) sel.mark = state.sel.mark;
       }
     }
     var body = { selection: sel, picks: state.picks, compare: state.compare };
@@ -412,9 +416,48 @@
           var beforeB = bi < ib || st < s.b.off;
           on = afterA && beforeB;
         }
-        spans[j].classList.toggle('sel', on);
+        spans[j].classList.toggle('sel', on && !(s && s.mark));
       }
     }
+    var pieces = els.doc.querySelectorAll('mark.fb');
+    for (var k = 0; k < pieces.length; k++) {
+      pieces[k].classList.toggle('fb-sel', !!(paint && s.mark && pieces[k].dataset.fb === s.mark));
+    }
+  }
+
+  // Marks painted for one feedback mark id. A mark is split per sentence.
+  function markPieces(id) {
+    var all = els.doc.querySelectorAll('mark.fb');
+    var out = [];
+    for (var i = 0; i < all.length; i++) if (all[i].dataset.fb === id) out.push(all[i]);
+    return out;
+  }
+
+  function setHoverMark(id) {
+    if (id === hoverMark && !id) return;
+    hoverMark = id;
+    var all = els.doc.querySelectorAll('mark.fb');
+    for (var i = 0; i < all.length; i++) {
+      all[i].classList.toggle('fb-hover', !!id && all[i].dataset.fb === id);
+    }
+  }
+
+  // After a render: a mark selection needs its mark. If the mark is gone, keep the text as a free selection.
+  function checkMarkSel() {
+    var s = state.sel;
+    if (!s || !s.mark || !interactive()) return;
+    var r = hasFb('rangeOf') && markPieces(s.mark).length ? OW.feedback.rangeOf(s.mark) : null;
+    if (r && liveIndex(r.block) >= 0) {
+      var same = s.a && s.b && s.a.block === r.block && s.b.block === r.block && s.a.off === r.start && s.b.off === r.end;
+      s.a = { block: r.block, off: r.start };
+      s.b = { block: r.block, off: r.end };
+      s.scope = 'mark';
+      if (!same) { var at = s.at; fillSel(s); s.at = at; }
+      return;
+    }
+    delete s.mark;
+    s.scope = 'free';
+    scheduleSave();
   }
 
   function selRect() {
@@ -424,7 +467,7 @@
     if (s.native && gs && gs.rangeCount && !gs.isCollapsed) {
       return gs.getRangeAt(0).getBoundingClientRect();
     }
-    var marked = els.doc.querySelectorAll('.s.sel');
+    var marked = s.mark ? markPieces(s.mark) : els.doc.querySelectorAll('.s.sel');
     if (!marked.length) return null;
     var r = document.createRange();
     r.setStartBefore(marked[0]);
@@ -510,7 +553,7 @@
   function cycle(id, dir) {
     var b = liveBlock(id);
     if (!hasOptions(b) || viewing() || comparing()) return;
-    state.titleMsg = '';
+    state.accMsg = '';
     var n = b.options.length + 1;
     state.picks[id] = (((state.picks[id] || 0) + dir) % n + n) % n;
     var s = state.sel;
@@ -519,6 +562,7 @@
       if (s.a.block === id) s.a.off = 0;
       if (s.b.block === id) s.b.off = len;
       if (s.blocks.length === 1) s.scope = 'paragraph';
+      delete s.mark;
       s.native = false;
       fillSel(s);
     }
@@ -582,13 +626,13 @@
       ver.appendChild(sel);
       if (pick === c.base) ver.appendChild(el('span', 'vnote', 'Same as the version you are comparing with.'));
     }
-    if (isTitle(b) && pick > 0) {
-      var tu = el('button', 'title-use', state.titleBusy ? 'Saving…' : 'Use this title');
-      tu.type = 'button';
-      if (state.titleBusy) tu.disabled = true;
-      ver.appendChild(tu);
-      if (state.titleMsg) ver.appendChild(el('span', 'vnote err', state.titleMsg));
-    }
+    var drop = pick === 0;
+    var useLabel = drop ? 'Drop the other versions' : (isTitle(b) ? 'Use this title' : 'Use this version');
+    var uv = el('button', drop ? 'ver-drop' : 'ver-use', state.accBusy && state.accId === b.id ? 'Saving…' : useLabel);
+    uv.type = 'button';
+    if (state.accBusy) uv.disabled = true;
+    ver.appendChild(uv);
+    if (state.accMsg && state.accId === b.id) ver.appendChild(el('span', 'vnote err', state.accMsg));
     return ver;
   }
 
@@ -653,7 +697,10 @@
   // ---------------------------------------------------------------- render
   function renderTimeline() {
     if (!panel || !(window.OW && OW.timeline && OW.timeline.render)) return;
-    OW.timeline.render(state.history, { baseFile: state.cmpFile, showFile: state.showFile });
+    OW.timeline.render(state.history, {
+      baseFile: state.cmpFile, showFile: state.showFile,
+      canReveal: state.canReveal, busy: state.tlBusy, msg: state.tlMsg
+    });
   }
 
   function renderHeader() {
@@ -663,6 +710,7 @@
     var title = piece && state.doc && state.doc.title ? state.doc.title : (piece ? state.slug : 'Ownwords Lite');
     els.title.textContent = title;
     document.title = piece && state.doc ? title + ' · Ownwords Lite' : 'Ownwords Lite';
+    els.btnReveal.hidden = !state.canReveal;
     els.title.title = piece && state.dir ? state.dir + '/' + state.slug + '.md' : '';
     els.btnTimeline.setAttribute('aria-pressed', tlOn ? 'true' : 'false');
   }
@@ -817,6 +865,8 @@
     els.doc.classList.toggle('ro', !interactive());
     els.doc.replaceChildren(frag);
     window.scrollTo(0, y);
+    checkMarkSel();
+    if (hoverMark) setHoverMark(hoverMark);
 
     // Restore a native (free) selection.
     var s = state.sel;
@@ -864,13 +914,16 @@
     render();
   }
 
-  // Accept a version of the title paragraph. The server renames the file.
-  async function useTitle(id) {
+  // Accept a version of a group (pick > 0), or drop the other versions (pick 0).
+  // For the title paragraph the server renames the file.
+  async function useVersion(id) {
     var pick = state.picks[id] || 0;
-    if (!pick || state.titleBusy || viewing() || comparing()) return;
+    if (state.accBusy || viewing() || comparing()) return;
+    var renames = isTitle(liveBlock(id)) && pick > 0;
     var slug = state.slug;
-    state.titleBusy = true;
-    state.titleMsg = '';
+    state.accBusy = true;
+    state.accId = id;
+    state.accMsg = '';
     render();
     var msg = '';
     var data = null;
@@ -881,21 +934,84 @@
         body: JSON.stringify({ group: id, pick: pick, etag: state.etag })
       });
       if (r.ok) data = await r.json();
-      else if (r.status === 409) msg = 'The file changed while you were looking. Try again.';
-      else msg = 'Could not rename. Nothing was changed.';
+      else if (r.status === 409) msg = 'The file changed. Try again.';
+      else msg = renames ? 'Could not rename. Nothing was changed.' : 'Could not save. Nothing was changed.';
     } catch (e) {
-      msg = 'Could not rename. Nothing was changed.';
+      msg = renames ? 'Could not rename. Nothing was changed.' : 'Could not save. Nothing was changed.';
     }
     if (slug !== state.slug) return;
-    state.titleBusy = false;
+    state.accBusy = false;
     state.etag = null;
     if (data && data.slug && data.slug !== slug) {
       location.hash = '#' + data.slug; // route() starts the new piece
       return;
     }
-    state.titleMsg = msg;
+    state.accMsg = msg;
     render();
     tick();
+  }
+
+  // ---------------------------------------------------------------- restore and reveal
+  function tlNote(text) {
+    var slug = state.slug;
+    state.tlMsg = text;
+    renderTimeline();
+    if (text) setTimeout(function () {
+      if (slug === state.slug && state.tlMsg === text) { state.tlMsg = ''; renderTimeline(); }
+    }, 5000);
+  }
+
+  async function restoreVersion(file) {
+    if (state.tlBusy || !state.slug) return;
+    var slug = state.slug;
+    state.tlBusy = true;
+    tlNote('');
+    var msg = '';
+    var ok = false;
+    try {
+      var r = await fetch('/api/restore/' + encodeURIComponent(slug), {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ file: file, etag: state.etag })
+      });
+      if (r.ok) ok = true;
+      else if (r.status === 409) msg = 'The file changed. Try again.';
+      else msg = 'Could not restore. Nothing was changed.';
+    } catch (e) {
+      msg = 'Could not restore. Nothing was changed.';
+    }
+    if (slug !== state.slug) return;
+    state.tlBusy = false;
+    if (ok) {
+      state.etag = null;
+      state.showFile = null;
+      state.showDoc = null;
+      render();
+      tick();
+    } else {
+      tlNote(msg);
+    }
+  }
+
+  async function reveal(file, btn) {
+    if (!state.slug) return;
+    var slug = state.slug;
+    var ok = false;
+    try {
+      var r = await fetch('/api/reveal/' + encodeURIComponent(slug), {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(file ? { file: file } : {})
+      });
+      ok = r.ok;
+    } catch (e) { /* shown below */ }
+    if (ok || slug !== state.slug) return;
+    if (btn) {
+      var old = btn.dataset.label || btn.textContent;
+      btn.dataset.label = old;
+      btn.textContent = 'Could not open';
+      setTimeout(function () { btn.textContent = old; }, 1800);
+    } else {
+      tlNote('Could not open Finder.');
+    }
   }
 
   // ---------------------------------------------------------------- copy
@@ -969,6 +1085,7 @@
     state.etag = r.headers.get('ETag') || data.etag || null;
     state.doc = data.doc;
     state.dir = typeof data.dir === 'string' ? data.dir : null;
+    state.canReveal = data.canReveal === true;
     state.history = Array.isArray(data.history) ? data.history : [];
     if (first) initFromUi(data.ui);
     if (mouseDown) { pendingRender = true; return; }
@@ -988,14 +1105,15 @@
     var s = ui.selection;
     if (s && typeof s.text === 'string' && Array.isArray(s.blocks) && s.blocks.length) {
       state.sel = {
-        scope: s.scope || 'free', a: null, b: null, text: s.text, blocks: s.blocks.slice(),
+        scope: s.scope === 'mark' && typeof s.mark !== 'string' ? 'free' : (s.scope || 'free'), a: null, b: null, text: s.text, blocks: s.blocks.slice(),
         showing: s.showing || {}, at: s.at || new Date().toISOString(), native: false
       };
+      if (s.scope === 'mark' && typeof s.mark === 'string') state.sel.mark = s.mark;
     }
   }
 
   async function tick() {
-    if (busy || state.titleBusy) return;
+    if (busy || state.accBusy) return;
     busy = true;
     try {
       if (state.slug) await loadDoc(); else await loadPieces();
@@ -1025,7 +1143,18 @@
       var b = e.target.closest && e.target.closest('.block');
       state.hoverId = b ? b.dataset.block : null;
     });
-    els.doc.addEventListener('mouseleave', function () { state.hoverId = null; });
+    els.doc.addEventListener('mouseover', function (e) {
+      var mk = e.target.closest && e.target.closest('mark.fb');
+      var id = mk ? mk.dataset.fb : null;
+      if (id !== hoverMark) setHoverMark(id);
+    });
+    els.doc.addEventListener('mouseout', function (e) {
+      if (!hoverMark) return;
+      var to = e.relatedTarget;
+      var mk = to && to.closest ? to.closest('mark.fb') : null;
+      if (!mk || mk.dataset.fb !== hoverMark) setHoverMark(null);
+    });
+    els.doc.addEventListener('mouseleave', function () { state.hoverId = null; setHoverMark(null); });
 
     document.addEventListener('mousedown', function (e) {
       var t = e.target.nodeType === 1 ? e.target : e.target.parentElement;
@@ -1068,8 +1197,8 @@
         render();
         return;
       }
-      var tu = e.target.closest('.title-use');
-      if (tu) { useTitle(tu.closest('.block').dataset.block); return; }
+      var uv = e.target.closest('.ver-use, .ver-drop');
+      if (uv) { useVersion(uv.closest('.block').dataset.block); return; }
       var vb = e.target.closest('.vbtn');
       if (vb) {
         var be = vb.closest('.block');
@@ -1083,7 +1212,11 @@
       var mk = e.target.closest('mark.fb');
       if (mk && hasFb('rangeOf')) {
         var r = OW.feedback.rangeOf(mk.dataset.fb);
-        if (r) { setSel('free', { block: r.block, off: r.start }, { block: r.block, off: r.end }); return; }
+        if (r) {
+          state.anchor = null;
+          setSel('mark', { block: r.block, off: r.start }, { block: r.block, off: r.end }, false, mk.dataset.fb);
+          return;
+        }
       }
       var span = e.target.closest('.s');
       if (!span) { clearSel(); return; }
@@ -1114,6 +1247,7 @@
 
     els.btnRef.addEventListener('click', function () { copy(referenceText(), els.btnRef, 'Copied'); });
     els.btnCopy.addEventListener('click', function () { copy(plainText(), els.btnCopy, 'Copied'); });
+    els.btnReveal.addEventListener('click', function () { reveal(null, els.btnReveal); });
     els.btnTimeline.addEventListener('click', function () {
       tlOn = !tlOn;
       document.body.classList.toggle('tl-open', tlOn);
@@ -1183,7 +1317,10 @@
     panel.setAttribute('aria-label', 'Timeline');
     document.body.appendChild(panel);
     if (window.OW && OW.timeline && OW.timeline.init) {
-      OW.timeline.init(panel, { onBase: setBase, onShow: showVersion });
+      OW.timeline.init(panel, {
+        onBase: setBase, onShow: showVersion, onRestore: restoreVersion,
+        onReveal: function (file) { reveal(file, null); }
+      });
     } else {
       panel.textContent = 'Timeline is not available.';
     }

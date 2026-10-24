@@ -56,6 +56,8 @@
       }));
     }
     panel.appendChild(head);
+    panel.appendChild(el('p', 'ow-tl-copy', 'Each row is a saved state of the file. Versions you flip through are not saved until you use one.'));
+    if (state.msg) panel.appendChild(el('p', 'ow-tl-msg', state.msg));
 
     if (!history.length) {
       panel.appendChild(el('p', 'ow-tl-empty', 'No history yet.'));
@@ -96,6 +98,18 @@
     actions.appendChild(button('View', 'ow-tl-view', function () {
       if (handlers.onShow) handlers.onShow(file);
     }, isShown));
+    if (!isCurrent) {
+      var rb = button('Restore', 'ow-tl-restore', function () {
+        if (handlers.onRestore) handlers.onRestore(file);
+      });
+      if (state.busy) rb.disabled = true;
+      actions.appendChild(rb);
+    }
+    if (state.canReveal) {
+      actions.appendChild(button('Show in Finder', 'ow-tl-reveal', function () {
+        if (handlers.onReveal) handlers.onReveal(file);
+      }));
+    }
     li.appendChild(actions);
     return li;
   }
