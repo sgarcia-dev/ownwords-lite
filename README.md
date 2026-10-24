@@ -8,7 +8,7 @@ Ownwords Lite is a tiny local page for polishing your writing with an AI agent. 
 node server.js [folder]
 ```
 
-Needs Node 26. It serves `http://127.0.0.1:4646`. Pieces live in `folder`, else `OWNWORDS_DIR`, else `~/Documents/Ownwords Lite`. Set `PORT` to change the port. Tests: `node --test`.
+Needs Node 26. It serves `http://127.0.0.1:4646`. Pieces live in `folder`, else `OWNWORDS_DIR`, else `~/Desktop/Ownwords`. Set `PORT` to change the port. Tests: `node --test`.
 
 ## Use with Claude Code or Codex
 
@@ -31,7 +31,7 @@ On the page: click a sentence to select it (the bar widens it to a paragraph, se
 
 Delete `.ownwords/` and you lose only pending versions, marks and history; your text is untouched. "Use this title" renames the file. Exact formats: [CONTRACT.md](CONTRACT.md). A sample is in `examples/`: run `node server.js examples` and open `http://127.0.0.1:4646/#sample`.
 
-Moving from the first version (`~/Documents/ownwords-lite/<slug>/doc.json`): `node migrate.js ~/Documents/ownwords-lite "$HOME/Documents/Ownwords Lite"`. It never changes the old folder.
+Moving from the first version (`~/Documents/ownwords-lite/<slug>/doc.json`): `node migrate.js ~/Documents/ownwords-lite "$HOME/Desktop/Ownwords"`. It never changes the old folder.
 
 ## Share with a friend
 

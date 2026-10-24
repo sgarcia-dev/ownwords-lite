@@ -12,7 +12,7 @@ import {
   replaceTitle, replaceRange, historyNotes, SNAP, snapAt, snapName,
 } from './lib/md.js';
 
-// Folder: argument, OWNWORDS_DIR, first non-empty line of ~/.ownwords-lite, else ~/Documents/Ownwords Lite.
+// Folder: argument, OWNWORDS_DIR, first non-empty line of ~/.ownwords-lite, else ~/Desktop/Ownwords.
 function pickDir() {
   const home = os.homedir();
   if (process.argv[2]) return process.argv[2];
@@ -21,7 +21,7 @@ function pickDir() {
     const line = readFileSync(path.join(home, '.ownwords-lite'), 'utf8').split(/\r?\n/).map((l) => l.trim()).find(Boolean);
     if (line) return line === '~' ? home : line.startsWith('~/') ? path.join(home, line.slice(2)) : line;
   } catch {}
-  return path.join(home, 'Documents', 'Ownwords Lite');
+  return path.join(home, 'Desktop', 'Ownwords');
 }
 const DIR = path.resolve(pickDir());
 const PORT = Number(process.env.PORT ?? 4646);

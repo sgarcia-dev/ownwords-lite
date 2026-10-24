@@ -381,7 +381,7 @@ test('folder: ~/.ownwords-lite names the folder when no argument or OWNWORDS_DIR
     assert.equal(await exists(path.join(home, 'env-dir')), true);
     await fs.rm(path.join(home, '.ownwords-lite'));
     assert.equal((await doc()).error, 'no such piece'); // default folder under the temp HOME
-    assert.equal(await exists(path.join(home, 'Documents', 'Ownwords Lite')), true);
+    assert.equal(await exists(path.join(home, 'Desktop', 'Ownwords')), true);
   } finally {
     await fs.rm(home, { recursive: true, force: true });
   }
