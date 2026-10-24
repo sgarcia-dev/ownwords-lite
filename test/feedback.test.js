@@ -134,3 +134,60 @@ test('voteSelection with two blocks shares one set and agrees on score', () => {
   fb.voteSelection('dislike');
   assert.deepEqual(fb.getAll().map((m) => m.score), [-2, -2]);
 });
+
+// ---- overlap rule
+function setup(marksIn, text) {
+  fb.load(marksIn);
+  fb._test.remember('p1', 0, text);
+  fb._test.remember('p1', 1, text);
+}
+const cat = () => mk({ id: 'a', quote: 'cat', before: 'The ', start: 4, score: 1 });
+const TEXT = 'The cat sat.';
+
+test('overlaps: partial overlap is blocked', () => {
+  setup([cat()], TEXT);
+  const { overlaps } = fb._test;
+  assert.equal(overlaps({ block: 'p1', version: 0, start: 2, end: 5 }), true);
+  assert.equal(overlaps({ block: 'p1', version: 0, start: 6, end: 9 }), true);
+  assert.equal(overlaps({ block: 'p1', version: 0, start: 0, end: 12 }), true);
+});
+
+test('overlaps: exact same range is allowed and cycles', () => {
+  let changes = 0;
+  const target = { block: 'p1', version: 0, start: 4, end: 7 };
+  setup([cat()], TEXT);
+  assert.equal(fb._test.overlaps(target), false);
+  fb.init({ bar: null, doc: null, host: { selection: () => ({ text: 'cat', targets: [target] }), changed: () => { changes++; } } });
+  fb.voteSelection('like');
+  assert.equal(fb.getAll()[0].score, 2);
+  assert.equal(changes, 1);
+});
+
+test('overlaps: adjacent ranges are allowed', () => {
+  setup([cat()], TEXT);
+  const { overlaps } = fb._test;
+  assert.equal(overlaps({ block: 'p1', version: 0, start: 0, end: 4 }), false);
+  assert.equal(overlaps({ block: 'p1', version: 0, start: 7, end: 12 }), false);
+});
+
+test('overlaps: a whole-version mark never blocks', () => {
+  setup([mk({ id: 'w', quote: null, start: 0, score: 1 })], TEXT);
+  assert.equal(fb._test.overlaps({ block: 'p1', version: 0, start: 0, end: 12 }), false);
+});
+
+test('overlaps: a different version or block does not block', () => {
+  setup([cat()], TEXT);
+  const { overlaps } = fb._test;
+  assert.equal(overlaps({ block: 'p1', version: 1, start: 4, end: 7 }), false);
+  assert.equal(overlaps({ block: 'p2', version: 0, start: 4, end: 7 }), false);
+});
+
+test('voteSelection does nothing when the selection overlaps a mark', () => {
+  let changes = 0;
+  const target = { block: 'p1', version: 0, start: 2, end: 5 };
+  setup([cat()], TEXT);
+  fb.init({ bar: null, doc: null, host: { selection: () => ({ text: '', targets: [target] }), changed: () => { changes++; } } });
+  fb.voteSelection('dislike');
+  assert.deepEqual(fb.getAll().map((m) => [m.id, m.score]), [['a', 1]]);
+  assert.equal(changes, 0);
+});

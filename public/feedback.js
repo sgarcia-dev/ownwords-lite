@@ -209,6 +209,28 @@
     return null;
   }
 
+  // True when a span mark in the same block and version crosses this target,
+  // unless it sits on exactly the same range (that one cycles). Whole-version
+  // marks never count.
+  function overlaps(t) {
+    if (!t || t.whole) return false;
+    for (var i = 0; i < marks.length; i++) {
+      var m = marks[i];
+      if (m.block !== t.block || m.version !== t.version || m.quote === null) continue;
+      var r = rangeFor(m);
+      if (!r) continue;
+      if (r.start === t.start && r.end === t.end) continue;
+      if (r.start < t.end && t.start < r.end) return true;
+    }
+    return false;
+  }
+
+  function anyOverlap(targets) {
+    if (!Array.isArray(targets)) return false;
+    for (var i = 0; i < targets.length; i++) if (overlaps(targets[i])) return true;
+    return false;
+  }
+
   function sharedScore(targets) {
     if (!targets.length) return 0;
     var first = null;
@@ -319,6 +341,7 @@
   // ---------------------------------------------------------------- voting
 
   function vote(targets, kind, anchor) {
+    if (anyOverlap(targets)) return;
     closeWhyInner(true, false);
     var next = nextScore(sharedScore(targets), kind);
     var set = rid(6);
@@ -386,8 +409,15 @@
     if (!barEl || !host) return;
     var sel = host.selection();
     var score = sel && Array.isArray(sel.targets) ? sharedScore(sel.targets) : 0;
+    var blocked = !!sel && anyOverlap(sel.targets);
     Array.prototype.forEach.call(barEl.querySelectorAll('.fb-btn[data-action]'), function (b) {
       applyBtn(b, score);
+      if (blocked) {
+        b.disabled = true;
+        b.title = 'Overlaps a mark. Click it to change it.';
+      } else {
+        b.disabled = false;
+      }
     });
   }
 
@@ -524,6 +554,7 @@
     _test: {
       findQuote: findQuote,
       nextScore: nextScore,
+      overlaps: overlaps,
       remember: function (block, version, text) { texts[textKey(block, version)] = text; }
     }
   };
