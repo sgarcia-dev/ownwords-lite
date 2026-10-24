@@ -150,6 +150,8 @@ async function freeSlug(slug, base) {
 }
 
 // Write the new text under the new name, then drop the old file. Undo the renames if it fails.
+const renamed = new Map(); // old id -> new id after a title rename, so an open page can follow
+
 async function swapMd(slug, newSlug, text) {
   const moved = newSlug !== slug && await fs.rename(SIDE(slug), SIDE(newSlug)).then(() => true, (e) => {
     if (e.code !== 'ENOENT') throw e;
@@ -221,7 +223,7 @@ async function accept(req, slug) {
     }];
     await writeAtomic(CFILE(newSlug), JSON.stringify(closed, null, 2) + '\n').catch(() => { throw fail(500, 'saved the text but not closed.json'); });
     await writeAtomic(VFILE(newSlug), JSON.stringify(out, null, 2) + '\n').catch(() => { throw fail(500, 'saved the text but not versions.json'); });
-    if (newSlug !== slug) { good.delete(slug); await refresh(newSlug); } else await doRefresh(slug);
+    if (newSlug !== slug) { good.delete(slug); renamed.set(slug, newSlug); await refresh(newSlug); } else await doRefresh(slug);
     return reply;
   });
 }
@@ -286,7 +288,7 @@ async function api(req, res, parts, query) {
   if (!validId(slug)) return send(res, 400, { error: 'bad slug' });
   if (kind === 'doc' && req.method === 'GET') {
     const e = await refresh(slug);
-    if (!e) return send(res, 404, { error: 'no such piece' });
+    if (!e) return send(res, 404, { error: 'no such piece', movedTo: renamed.get(slug) });
     if (req.headers['if-none-match'] === e.etag) return send(res, 304, undefined, { etag: e.etag });
     let ui = await fs.readFile(path.join(SIDE(slug), 'ui.json'), 'utf8').then(JSON.parse).catch(() => null);
     if (!isObject(ui)) ui = { selection: null, picks: {} };

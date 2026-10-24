@@ -1082,6 +1082,8 @@
     if (slug !== state.slug) return;
     if (r.status === 304) return;
     if (r.status === 404 || r.status === 400) {
+      var gone = await r.json().catch(function () { return null; });
+      if (gone && gone.movedTo) { location.hash = '#' + encodeURIComponent(gone.movedTo); return; }
       if (!state.notFound) { state.notFound = true; render(); }
       return;
     }
