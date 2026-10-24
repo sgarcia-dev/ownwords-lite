@@ -243,6 +243,19 @@ mark.fb.fb-sel { background: var(--sel); }
   font-size: inherit;
 }
 
+/* Ownwords stopped: a normal block under the header */
+#offline {
+  padding: 10px 20px;
+  text-align: center;
+  font-family: var(--sans);
+  font-size: 14px;
+  line-height: 1.45;
+  background: #f3d9d2;
+  color: #5a1f12;
+  border-bottom: 1px solid var(--line);
+}
+@media (prefers-color-scheme: dark) { #offline { background: #4a2a24; color: #f7d6cd; } }
+
 /* Floating selection bar */
 #selbar {
   position: fixed;
@@ -324,6 +337,7 @@ body.tl-open #timeline { transform: none; visibility: visible; box-shadow: var(-
   #actions { gap: 4px; }
   #actions button { padding: 7px 8px; font-size: 12.5px; }
   #back { font-size: 13px; }
+  #offline { font-size: 13px; padding: 10px 12px; }
   #home, #doc, #stale { padding-left: 16px; padding-right: 16px; }
   #strip { padding: 8px 10px; gap: 8px; }
   .block.k-h1 .text > * { font-size: 1.65em; }

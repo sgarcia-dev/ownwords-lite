@@ -1,4 +1,4 @@
-/* Ownwords Lite page. Reads doc.json through the server, writes only ui.json.
+/* Ownwords Lite page. Reads pieces through the server, writes only ui.json.
    No AI calls here. Uses window.OW.* from diff.js and timeline.js when present. */
 (function () {
   'use strict';
@@ -6,7 +6,7 @@
   var $ = function (id) { return document.getElementById(id); };
   var els = {
     hdr: $('hdr'), back: $('back'), title: $('title'), actions: $('actions'),
-    btnTimeline: $('btn-timeline'), btnCopy: $('btn-copy'), btnReveal: $('btn-reveal'),
+    btnTimeline: $('btn-timeline'), btnCopy: $('btn-copy'), btnPrompt: $('btn-prompt'), offline: $('offline'), btnReveal: $('btn-reveal'),
     home: $('home'), banner: $('banner'), doc: $('doc'), bar: $('selbar'),
     strip: $('strip'), stripText: $('strip-text'), btnRef: $('btn-ref'), stale: $('stale')
   };
@@ -29,6 +29,8 @@
   var saveTimer = null;
   var selTimer = null;
   var hoverMark = null;
+  var fails = 0;
+  var pendingUi = {}; // slug -> latest ui body that could not be saved yet
 
   function resetState(slug) {
     state = {
@@ -324,9 +326,24 @@
     }
     var body = { selection: sel, picks: state.picks, compare: state.compare };
     if (hasFb('getAll')) body.feedback = OW.feedback.getAll();
+    return sendUi(slug, JSON.stringify(body));
+  }
+
+  // A save that cannot reach the server is kept and sent again after the next good poll.
+  function sendUi(slug, body) {
     return fetch('/api/ui/' + encodeURIComponent(slug), {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
-    }).catch(function () {});
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: body
+    }).then(function (r) {
+      if (pendingUi[slug] === body) delete pendingUi[slug];
+    }, function () { pendingUi[slug] = body; });
+  }
+
+  function flushPending() {
+    Object.keys(pendingUi).forEach(function (slug) {
+      var body = pendingUi[slug];
+      delete pendingUi[slug];
+      sendUi(slug, body);
+    });
   }
 
   // Post ui.json now, so the server sees the latest picks and marks.
@@ -719,6 +736,7 @@
     els.title.textContent = title;
     document.title = piece && state.doc ? title + ' · Ownwords Lite' : 'Ownwords Lite';
     els.btnReveal.hidden = !state.canReveal;
+    els.btnPrompt.hidden = !state.dir;
     els.title.title = piece && state.dir ? state.dir + '/' + state.slug + '.md' : '';
     els.btnTimeline.setAttribute('aria-pressed', tlOn ? 'true' : 'false');
   }
@@ -1034,6 +1052,11 @@
     }).join('\n\n') + '\n';
   }
 
+  function promptText() {
+    var dir = state.dir;
+    return 'Polish "' + state.slug + '.md" in "' + dir + '". First read "' + dir + '/OWNWORDS.md".';
+  }
+
   function copy(text, btn, label) {
     function done() {
       var old = btn.dataset.label || btn.textContent;
@@ -1127,7 +1150,13 @@
     busy = true;
     try {
       if (state.slug) await loadDoc(); else await loadPieces();
-    } catch (e) { /* server not reachable yet, try again next second */ }
+      fails = 0;
+      els.offline.hidden = true;
+      flushPending();
+    } catch (e) {
+      fails++; // two misses in a row (about 2 s) show the notice
+      if (fails >= 2) els.offline.hidden = false;
+    }
     busy = false;
   }
 
@@ -1258,6 +1287,7 @@
 
     els.btnRef.addEventListener('click', function () { copy(referenceText(), els.btnRef, 'Copied'); });
     els.btnCopy.addEventListener('click', function () { copy(plainText(), els.btnCopy, 'Copied'); });
+    els.btnPrompt.addEventListener('click', function () { if (state.dir) copy(promptText(), els.btnPrompt, 'Copied'); });
     els.btnReveal.addEventListener('click', function () { reveal(null, els.btnReveal); });
     els.btnTimeline.addEventListener('click', function () {
       tlOn = !tlOn;

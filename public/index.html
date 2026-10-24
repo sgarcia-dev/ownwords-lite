@@ -5,7 +5,9 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
 <title>Ownwords Lite</title>
-<link rel="icon" href="data:,">
+<link rel="icon" type="image/png" href="icons/icon-192.png">
+<link rel="manifest" href="manifest.webmanifest">
+<meta name="theme-color" content="#fbfaf7">
 <link rel="stylesheet" href="style.css">
 <link rel="stylesheet" href="diff.css">
 <link rel="stylesheet" href="feedback.css">
@@ -17,9 +19,11 @@
   <nav id="actions" hidden>
     <button type="button" id="btn-timeline" aria-pressed="false">Timeline</button>
     <button type="button" id="btn-copy">Copy text</button>
+    <button type="button" id="btn-prompt">Copy prompt</button>
     <button type="button" id="btn-reveal" hidden>Show in Finder</button>
   </nav>
 </header>
+<div id="offline" role="alert" hidden>Ownwords stopped. Double-click Open Ownwords in your folder, or ask your agent. Your text is safe.</div>
 
 <main id="main">
   <section id="home" hidden></section>
