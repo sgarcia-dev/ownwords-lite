@@ -31,7 +31,7 @@ const raw = (p) => new Promise((resolve, reject) => {
 });
 
 const start = (args, env) => new Promise((resolve, reject) => {
-  const proc = spawn(process.execPath, ['server.js', ...args], { cwd: root, env: { ...process.env, OWNWORDS_LITE_PUBLIC: pub, PORT: '0', ...env } });
+  const proc = spawn(process.execPath, ['server.js', ...args], { cwd: root, env: { ...process.env, OWNWORDS_LITE_PUBLIC: pub, OWNWORDS_LITE_NO_OPEN: '1', PORT: '0', ...env } });
   let out = '';
   proc.stdout.on('data', (d) => { out += d; const m = out.match(/http:\/\/127\.0\.0\.1:\d+/); if (m) resolve({ proc, url: m[0] }); });
   proc.on('exit', (c) => reject(new Error(`server exited ${c}`)));
@@ -67,7 +67,7 @@ test('get doc: exact fields, etag header equals body, 304, dir', async () => {
   assert.equal(res.status, 200);
   const etag = res.headers.get('etag');
   const body = await res.json();
-  assert.deepEqual(Object.keys(body).sort(), ['dir', 'doc', 'etag', 'history', 'ui']);
+  assert.deepEqual(Object.keys(body).sort(), ['canReveal', 'dir', 'doc', 'etag', 'history', 'ui']);
   assert.deepEqual(Object.keys(body.doc).sort(), ['blocks', 'log', 'stale', 'title']);
   assert.equal(body.etag, etag);
   assert.equal(body.dir, dir);
@@ -200,6 +200,7 @@ test('title accept: renames .md and sidecar, rewrites the line, removes group, l
   const v = await readV('a-better-title');
   assert.deepEqual(v.groups, []);
   assert.equal(v.log.at(-1).note, 'Title: A Better Title!');
+  assert.equal(v.closed[0].result, 'used');
   const nd = await getDoc('a-better-title');
   assert.equal(nd.doc.title, 'A Better Title!');
   assert.deepEqual(nd.doc.stale, []);
@@ -240,12 +241,150 @@ test('paragraph accept: replaces a 3-paragraph group with a 2-paragraph option a
   assert.equal(await fs.readFile(mdPath('para'), 'utf8'), '# Para\n\nFirst.\n\nSecond.\n\nTail.\n');
   const v = await readV('para');
   assert.deepEqual(v.groups, []);
-  assert.deepEqual(v.log.map((l) => l.note), ['earlier', 'Picked version 1 of g1: tighter']);
+  assert.deepEqual(v.log.map((l) => l.note), ['earlier', 'Used version 2 of "One. Two. Three.…" (tighter)']);
   assert.equal(v.extra, 'kept');
+  assert.equal(v.closed.length, 1);
+  assert.deepEqual({ ...v.closed[0], at: 0 }, {
+    id: 'g1', original: 'One.\n\nTwo.\n\nThree.', options: [{ text: 'First.\n\nSecond.', note: 'tighter' }], result: 'used', pick: 1, at: 0,
+  });
+  assert.ok(Date.parse(v.closed[0].at));
   const nd = await getDoc('para');
   assert.deepEqual(nd.doc.blocks.map((b) => b.text), ['Para', 'First.', 'Second.', 'Tail.']);
   assert.equal(nd.history.length, 2);
   assert.notEqual(nd.etag, d.etag);
+});
+
+test('drop: pick 0 closes the group, leaves the .md and history alone, keeps unknown keys', async () => {
+  await put('dropme', '# Drop Me\n\nOne two three four five six seven.\n');
+  await putV('dropme', {
+    groups: [{ id: 'g1', original: 'One two three four five six seven.', options: [{ text: 'Uno.' }] }],
+    log: [], extra: 'kept', closed: [{ id: 'old', result: 'used' }],
+  });
+  const d = await getDoc('dropme');
+  assert.equal(d.history.length, 1);
+  const res = await post('/api/accept/dropme', { group: 'g1', pick: 0, etag: d.etag });
+  assert.equal(res.status, 200);
+  assert.deepEqual(await res.json(), { slug: 'dropme' });
+  assert.equal(await fs.readFile(mdPath('dropme'), 'utf8'), '# Drop Me\n\nOne two three four five six seven.\n');
+  const v = await readV('dropme');
+  assert.deepEqual(v.groups, []);
+  assert.equal(v.extra, 'kept');
+  assert.equal(v.closed.length, 2);
+  assert.equal(v.closed[0].id, 'old');
+  assert.equal(v.closed[1].result, 'dropped');
+  assert.equal(v.closed[1].pick, 0);
+  assert.deepEqual(v.closed[1].options, [{ text: 'Uno.', note: '' }]);
+  assert.equal(v.log.at(-1).note, 'Dropped other versions of "One two three four five six…"');
+  const nd = await getDoc('dropme');
+  assert.equal(nd.history.length, 1);
+  assert.equal((await fs.readdir(side('dropme', 'history'))).length, 1);
+  assert.equal(nd.doc.blocks.length, 2);
+});
+
+test('drop on a title group: no rename, group closed as dropped', async () => {
+  const d = await titlePiece('keepname');
+  const res = await post('/api/accept/keepname', { group: 'g1', pick: 0, etag: d.etag });
+  assert.deepEqual(await res.json(), { slug: 'keepname' });
+  assert.equal(await fs.readFile(mdPath('keepname'), 'utf8'), '# Old Name\n\nBody.\n');
+  assert.equal(await exists(mdPath('a-better-title-2')), false);
+  const v = await readV('keepname');
+  assert.equal(v.closed[0].result, 'dropped');
+  assert.match(v.log.at(-1).note, /^Dropped other versions of "# Old Name…"$/);
+});
+
+test('use then another use: closed grows, log has the notes', async () => {
+  await put('twice', '# Twice\n\nAlpha.\n\nBeta.\n');
+  await putV('twice', { groups: [
+    { id: 'g1', original: 'Alpha.', options: [{ text: 'A1.', note: 'short' }] },
+    { id: 'g2', original: 'Beta.', options: [{ text: 'B1.' }] },
+  ], log: [] });
+  const d = await getDoc('twice');
+  assert.equal((await post('/api/accept/twice', { group: 'g1', pick: 1, etag: d.etag })).status, 200);
+  const d2 = await getDoc('twice');
+  assert.equal((await post('/api/accept/twice', { group: 'g2', pick: 1, etag: d2.etag })).status, 200);
+  const v = await readV('twice');
+  assert.deepEqual(v.closed.map((c) => c.id), ['g1', 'g2']);
+  assert.deepEqual(v.log.map((l) => l.note), ['Used version 2 of "Alpha.…" (short)', 'Used version 2 of "Beta.…"']);
+});
+
+test('restore: writes the snapshot back, logs it, makes a new history row', async () => {
+  // Old snapshots (more than 15 s apart from now), so the note lands on the new row.
+  await put('rest', '# Rest\n\nSecond text.\n');
+  await putV('rest', { groups: [], log: [], extra: 'kept' });
+  await fs.mkdir(side('rest', 'history'), { recursive: true });
+  await fs.writeFile(side('rest', 'history', '20200101-103000-000.md'), '# Rest\n\nFirst text.\n');
+  await fs.writeFile(side('rest', 'history', '20200101-113000-000.md'), '# Rest\n\nSecond text.\n');
+  const d = await getDoc('rest');
+  assert.equal(d.history.length, 2);
+  const first = d.history[0];
+  const res = await post('/api/restore/rest', { file: first.file, etag: d.etag });
+  assert.equal(res.status, 200);
+  assert.deepEqual(await res.json(), { ok: true });
+  assert.equal(await fs.readFile(mdPath('rest'), 'utf8'), '# Rest\n\nFirst text.\n');
+  const t = new Date(first.at);
+  const hhmm = String(t.getHours()).padStart(2, '0') + ':' + String(t.getMinutes()).padStart(2, '0');
+  const nd = await getDoc('rest');
+  assert.equal(nd.history.length, 3);
+  assert.equal(nd.history.at(-1).note, 'Restored ' + hhmm);
+  assert.equal((await readV('rest')).extra, 'kept');
+  assert.equal(await exists(mdPath('rest')), true);
+});
+
+test('restore errors: stale etag 409, bad file 400, missing file 404, no piece 404', async () => {
+  await put('rest2', '# Rest Two\n\nOne.\n');
+  const d0 = await getDoc('rest2');
+  await sleep(20);
+  await put('rest2', '# Rest Two\n\nTwo.\n');
+  const d = await getDoc('rest2');
+  const file = d.history[0].file;
+  const code = async (body, slug = 'rest2') => (await post('/api/restore/' + slug, body)).status;
+  assert.equal(await code({ file, etag: d0.etag }), 409);
+  assert.equal(await code({ file, etag: '"old"' }), 409);
+  assert.equal(await code({ file: '../../alpha.md', etag: d.etag }), 400);
+  assert.equal(await code({ file: '..%2falpha.md', etag: d.etag }), 400);
+  assert.equal(await code({ file: 'alpha.md', etag: d.etag }), 400);
+  assert.equal(await code({ etag: d.etag }), 400);
+  assert.equal(await code({ file: '20200101-000000-000.md', etag: d.etag }), 404);
+  assert.equal(await code({ file, etag: d.etag }, 'nothere'), 404);
+  assert.equal((await get('/api/restore/rest2')).status, 405);
+  assert.equal(await fs.readFile(mdPath('rest2'), 'utf8'), '# Rest Two\n\nTwo.\n');
+});
+
+test('reveal: 200 for the .md and a snapshot (no Finder in tests), 404 or 400 for a bad file', async (t) => {
+  const d = await getDoc('alpha');
+  assert.equal(d.canReveal, process.platform === 'darwin');
+  if (process.platform !== 'darwin') return t.skip('macOS only');
+  assert.equal((await post('/api/reveal/alpha', {})).status, 200);
+  assert.equal((await fetch(base + '/api/reveal/alpha', { method: 'POST' })).status, 200);
+  assert.equal((await post('/api/reveal/alpha', { file: d.history[0].file })).status, 200);
+  assert.equal((await post('/api/reveal/alpha', { file: '20200101-000000-000.md' })).status, 404);
+  assert.equal((await post('/api/reveal/alpha', { file: '../../beta.md' })).status, 400);
+  assert.equal((await post('/api/reveal/nothere', {})).status, 404);
+  assert.equal((await get('/api/reveal/alpha')).status, 405);
+});
+
+test('folder: ~/.ownwords-lite names the folder when no argument or OWNWORDS_DIR', async () => {
+  const home = await fs.mkdtemp(path.join(os.tmpdir(), 'ow-lite-home-'));
+  try {
+    const target = path.join(home, 'My Pieces');
+    await fs.mkdir(target);
+    await fs.writeFile(path.join(target, 'from-file.md'), '# From File\n');
+    const doc = async (env) => {
+      const { proc, url } = await start([], { HOME: home, OWNWORDS_DIR: '', ...env });
+      try { return (await (await fetch(url + '/api/doc/from-file')).json()); } finally { proc.kill(); }
+    };
+    await fs.writeFile(path.join(home, '.ownwords-lite'), '\n  ~/My Pieces  \nignored\n');
+    assert.equal((await doc()).dir, target);
+    await fs.writeFile(path.join(home, '.ownwords-lite'), target + '\n');
+    assert.equal((await doc()).dir, target);
+    assert.equal((await doc({ OWNWORDS_DIR: path.join(home, 'env-dir') })).error, 'no such piece'); // env beats the file
+    assert.equal(await exists(path.join(home, 'env-dir')), true);
+    await fs.rm(path.join(home, '.ownwords-lite'));
+    assert.equal((await doc()).error, 'no such piece'); // default folder under the temp HOME
+    assert.equal(await exists(path.join(home, 'Documents', 'Ownwords Lite')), true);
+  } finally {
+    await fs.rm(home, { recursive: true, force: true });
+  }
 });
 
 test('accept errors: stale etag 409, bad pick 400, stale group 404, no piece 404', async () => {
@@ -261,7 +400,7 @@ test('accept errors: stale etag 409, bad pick 400, stale group 404, no piece 404
   const ok = { group: 'g1', pick: 1, etag: d.etag };
   const code = async (body) => (await post('/api/accept/errs', body)).status;
   assert.equal(await code({ ...ok, etag: '"old"' }), 409);
-  assert.equal(await code({ ...ok, pick: 0 }), 400);
+  assert.equal(await code({ ...ok, pick: -1 }), 400);
   assert.equal(await code({ ...ok, pick: 2 }), 400);
   assert.equal(await code({ ...ok, pick: 1.5 }), 400);
   assert.equal(await code({ group: 'g1', pick: 1 }), 400);

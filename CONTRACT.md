@@ -5,7 +5,7 @@ Design and reasons: /Users/sgarcia/agents/specs/ownwords/tasks/2026-10-23--markd
 
 ## Files
 
-`<dir>` is `node server.js [dir]`, else `OWNWORDS_DIR`, else `~/Documents/Ownwords Lite`.
+`<dir>` is `node server.js [dir]`, else `OWNWORDS_DIR`, else the first non-empty line of `~/.ownwords-lite` (trimmed, a leading `~` expanded, ignored if the file is missing), else `~/Documents/Ownwords Lite`.
 
 | Path | Writer |
 |---|---|
@@ -15,7 +15,7 @@ Design and reasons: /Users/sgarcia/agents/specs/ownwords/tasks/2026-10-23--markd
 | `<dir>/.ownwords/<slug>/history/<YYYYMMDD-HHMMSS-mmm>.md` | the server |
 
 - Slug: `[a-z0-9-]+`. Other names in `<dir>` are ignored.
-- One writer per file. One exception: accept (see HTTP) writes the .md, renames it and its folder, and edits versions.json.
+- One writer per file. Two exceptions: accept (see HTTP) writes the .md, renames it and its folder, and edits versions.json. Restore writes the .md and adds a log entry to versions.json.
 - Code: `lib/md.js` (pure parsing, matching, slugs), `server.js`, `migrate.js` (old `doc.json` layout to this one), `public/`.
 
 ## versions.json
@@ -23,7 +23,9 @@ Design and reasons: /Users/sgarcia/agents/specs/ownwords/tasks/2026-10-23--markd
 ```json
 { "groups": [ { "id": "g1", "original": "<exact paragraphs, blank line between>",
                 "options": [ { "text": "", "note": "" } ] } ],
-  "log": [ { "at": "<ISO time>", "note": "" } ] }
+  "log": [ { "at": "<ISO time>", "note": "" } ],
+  "closed": [ { "id": "g1", "original": "", "options": [ { "text": "", "note": "" } ],
+                "result": "used|dropped", "pick": 2, "at": "<ISO time>" } ] }
 ```
 
 - `original` must match the .md paragraphs it replaces (see Paragraph rules).
@@ -31,6 +33,7 @@ Design and reasons: /Users/sgarcia/agents/specs/ownwords/tasks/2026-10-23--markd
 - Ids are never reused. The agent only appends: new groups, new options, new log entries.
 - Title group: `original` is the `# ` line, options are plain titles.
 - A group whose `original` no longer matches is stale. It is listed in `doc.stale`, not shown in the text.
+- `closed` is written by the server only (accept). Each closed group is appended with `result` `used` (`pick` n is `options[n-1]`) or `dropped` (`pick` 0). The page never reads it, `cleanVersions` ignores it, and every server write keeps it and any other unknown key. The agent leaves it alone.
 - Bad entries are dropped (`cleanVersions`). A file that does not parse keeps the last good one.
 
 ## ui.json
@@ -46,7 +49,7 @@ Written by the page. The server stores the POST body as is (a JSON object, max 1
                   "note": "", "set": "", "at": "<ISO time>" } ] }
 ```
 
-- `selection`: null or the page's current text selection.
+- `selection`: null or the page's current text selection. `selection.scope` may be `"mark"`: the selection is exactly one feedback mark, and `selection.mark` is that mark's id.
 - `picks`: group id to version. 1-based: `n` shows `options[n-1]`. 0 shows the .md text.
 - `compare`: per group. `on` shows a diff against version `base` (0 is the .md text, n is `options[n-1]`).
 - `feedback`: marks. `score` is -2, -1, 1 or 2 (dislike or like, strong or not). `version` is the pick the mark was made on. `quote` null marks the whole version. `block` is a group id or `p<index>`. `before` and `start` help find the quote again. `set` groups marks from one vote.
@@ -67,21 +70,28 @@ Server: `127.0.0.1:4646`, env `PORT`. Static files from `public/` (`OWNWORDS_LIT
            "log": [ { "at": "", "note": "" } ] },
   "ui": { "selection": null, "picks": {} },
   "etag": "", "history": [ { "file": "", "at": "", "note": "" } ],
-  "dir": "/abs/path/to/folder" }
+  "dir": "/abs/path/to/folder", "canReveal": true }
 ```
 - `options` and `title` appear only when set. A group block has `id` = group id, kind of its paragraph (`p` if it covers several), `text` = member texts joined by a blank line. `title: true` when the group is exactly the title paragraph. Other paragraphs have id `p<index>` (whole-file paragraph index; it shifts when text is added).
 - `etag` = quoted sha1 base64url of `mdText + "\0" + versionsText` (versions text is empty if no file). The ETag header is the same.
 - `history` is oldest first.
+- `canReveal` is true only on macOS (`process.platform === 'darwin'`). It tells the page whether POST /api/reveal works.
 
 **GET /api/history/:slug/:file**: `file` must match `<YYYYMMDD-HHMMSS-mmm>.md`, else 400. Missing is 404. Returns `{ title, blocks: [{ id: "p<i>", kind, text }] }`. With `?raw=1` it returns the Markdown (`text/markdown; charset=utf-8`). Snapshot ids are not stable: diff by paragraph text.
 
 **POST /api/ui/:slug**: body is the full ui.json object. 404 if the .md is missing. Written by temp file plus rename. Returns `{ ok: true }`. No snapshot, no etag change.
 
-**POST /api/accept/:slug**: body `{ "group": "g1", "pick": 2, "etag": "<etag of the last GET>" }`. `pick` is 1-based (0 is invalid). All inside the per-piece lock, files written by temp file plus rename.
-- Title group (exactly the title paragraph): rewrites the `# ` line with the option as a plain title, renames the .md and its folder to the new slug (`-2`, `-3` on a clash), removes the group, logs `Title: <new>`. Returns `{ slug, title }`.
-- Other group: replaces the group's paragraphs (first start to last end) with the option text, removes the group, logs `Picked version <pick> of <group>: <note>`. Returns `{ slug }` (unchanged).
-- 400: bad JSON, missing fields, `pick` out of range, empty title after cleaning. 404: no piece, group missing or stale. 409 `{ "error": "changed" }`: etag differs or the file changed during the write. The page then reloads.
-- The group is removed from versions.json. ui.json is not touched; the page drops picks, compare and feedback for it.
+**POST /api/accept/:slug**: body `{ "group": "g1", "pick": 2, "etag": "<etag of the last GET>" }`. `pick` is 1-based: `n` uses `options[n-1]`. `pick` 0 drops the group (keeps the .md text, nothing else changes). All inside the per-piece lock, files written by temp file plus rename.
+- Title group (exactly the title paragraph), pick 1 or more: rewrites the `# ` line with the option as a plain title, renames the .md and its folder to the new slug (`-2`, `-3` on a clash), removes the group, logs `Title: <new>`. Returns `{ slug, title }`.
+- Other group, pick 1 or more: replaces the group's paragraphs (first start to last end) with the option text, removes the group, logs `Used version <pick+1> of "<first 6 words of original>…" (<option note>)` (no parentheses when the note is empty). Returns `{ slug }` (unchanged).
+- Drop (pick 0, any group including the title): the .md is not written, no rename, no snapshot. The group is removed and logs `Dropped other versions of "<first 6 words of original>…"`. Returns `{ slug }`.
+- Every accept appends `{ id, original, options, result, pick, at }` to `closed` in versions.json (creates the array if missing).
+- 400: bad JSON, missing fields, `pick` below 0 or out of range, empty title after cleaning. 404: no piece, group missing or stale. 409 `{ "error": "changed" }`: etag differs or the file changed during the write. The page then reloads.
+- The group is removed from `groups` and added to `closed`. ui.json is not touched; the page drops picks, compare and feedback for it.
+
+**POST /api/restore/:slug**: body `{ "file": "<history[].file>", "etag": "<etag of the last GET>" }`. `file` is checked like GET /api/history (must match `<YYYYMMDD-HHMMSS-mmm>.md`, else 400). 404: no piece or no such snapshot. 409 `{ "error": "changed" }`: etag differs. Inside the per-piece lock it adds the log entry `Restored <HH:MM local time of the snapshot>` to versions.json, writes the snapshot text to the .md (never renames), then refreshes, which makes a new snapshot carrying that note. Returns `{ ok: true }`.
+
+**POST /api/reveal/:slug**: body `{ "file"?: "<history[].file>" }` (an empty body is fine). No `file` reveals the .md, with `file` that history snapshot. Runs `open -R <path>` on macOS and returns `{ ok: true }`. 400 bad `file`, 404 missing file or piece, 501 off macOS. Env `OWNWORDS_LITE_NO_OPEN=1` skips the `open` call and still returns 200 (tests).
 
 Slugs not matching `[a-z0-9-]+` give 400. Path traversal is impossible.
 

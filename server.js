@@ -1,6 +1,8 @@
 // Ownwords Lite server. Node, no dependencies. See CONTRACT.md.
 import http from 'node:http';
 import fs from 'node:fs/promises';
+import { readFileSync } from 'node:fs';
+import { execFile } from 'node:child_process';
 import path from 'node:path';
 import os from 'node:os';
 import crypto from 'node:crypto';
@@ -10,7 +12,18 @@ import {
   replaceTitle, replaceRange, historyNotes, SNAP, snapAt, snapName,
 } from './lib/md.js';
 
-const DIR = path.resolve(process.argv[2] || process.env.OWNWORDS_DIR || path.join(os.homedir(), 'Documents', 'Ownwords Lite'));
+// Folder: argument, OWNWORDS_DIR, first non-empty line of ~/.ownwords-lite, else ~/Documents/Ownwords Lite.
+function pickDir() {
+  const home = os.homedir();
+  if (process.argv[2]) return process.argv[2];
+  if (process.env.OWNWORDS_DIR) return process.env.OWNWORDS_DIR;
+  try {
+    const line = readFileSync(path.join(home, '.ownwords-lite'), 'utf8').split(/\r?\n/).map((l) => l.trim()).find(Boolean);
+    if (line) return line === '~' ? home : line.startsWith('~/') ? path.join(home, line.slice(2)) : line;
+  } catch {}
+  return path.join(home, 'Documents', 'Ownwords Lite');
+}
+const DIR = path.resolve(pickDir());
 const PORT = Number(process.env.PORT ?? 4646);
 const PUBLIC = path.resolve(process.env.OWNWORDS_LITE_PUBLIC || path.join(path.dirname(fileURLToPath(import.meta.url)), 'public'));
 const SLUG = /^[a-z0-9-]+$/;
@@ -153,8 +166,8 @@ async function swapMd(slug, newSlug, text) {
 // Use one option. A title group renames the piece. Any other group replaces its paragraphs.
 async function accept(req, slug) {
   const b = await readObject(req);
-  if (typeof b.group !== 'string' || !Number.isInteger(b.pick) || b.pick < 1 || typeof b.etag !== 'string') {
-    throw fail(400, 'need group, pick (1 or more) and etag');
+  if (typeof b.group !== 'string' || !Number.isInteger(b.pick) || b.pick < 0 || typeof b.etag !== 'string') {
+    throw fail(400, 'need group, pick (0 or more) and etag');
   }
   return withLock(slug, async () => {
     const e = await doRefresh(slug);
@@ -164,10 +177,14 @@ async function accept(req, slug) {
     const g = e.versions.groups.find((x) => x.id === b.group);
     const f = g && matchGroups(paras, e.versions.groups).found.get(g.id);
     if (!f) throw fail(404, 'no such group');
-    const opt = g.options[b.pick - 1];
-    if (!opt) throw fail(400, 'pick out of range');
-    let newSlug = slug, newText, note, reply = { slug };
-    if (f.count === 1 && f.first === paras.findIndex((p) => p.kind === 'h1')) {
+    const drop = b.pick === 0;
+    const opt = drop ? null : g.options[b.pick - 1];
+    if (!drop && !opt) throw fail(400, 'pick out of range');
+    const words = g.original.trim().split(/\s+/).slice(0, 6).join(' ');
+    let newSlug = slug, newText = null, note, reply = { slug };
+    if (drop) {
+      note = `Dropped other versions of "${words}…"`;
+    } else if (f.count === 1 && f.first === paras.findIndex((p) => p.kind === 'h1')) {
       const title = titleFromOption(opt.text);
       if (!title) throw fail(400, 'empty title');
       newText = replaceTitle(e.text, paras[f.first], title);
@@ -177,21 +194,69 @@ async function accept(req, slug) {
     } else {
       if (!opt.text.trim()) throw fail(400, 'empty option');
       newText = replaceRange(e.text, paras, f.first, f.count, opt.text.trim());
-      note = `Picked version ${b.pick} of ${g.id}` + (opt.note ? ': ' + opt.note : '');
+      note = `Used version ${b.pick + 1} of "${words}…"` + (opt.note ? ` (${opt.note})` : '');
     }
     if ((await probe(slug)).key !== e.key) throw fail(409, 'changed'); // an editor or the agent wrote meanwhile
-    await swapMd(slug, newSlug, newText);
+    if (newText !== null) await swapMd(slug, newSlug, newText); // a drop leaves the .md alone
     const v = isObject(e.vraw) ? e.vraw : {};
+    const at = new Date().toISOString();
     const out = {
-      ...v,
+      ...v, // keeps closed and any unknown keys
       groups: (Array.isArray(v.groups) ? v.groups : []).filter((x) => x?.id !== g.id),
-      log: [...(Array.isArray(v.log) ? v.log : []), { at: new Date().toISOString(), note }],
+      closed: [...(Array.isArray(v.closed) ? v.closed : []), {
+        id: g.id, original: g.original, options: g.options, result: drop ? 'dropped' : 'used', pick: b.pick, at,
+      }],
+      log: [...(Array.isArray(v.log) ? v.log : []), { at, note }],
     };
     // On failure there is no rollback: the group just shows as stale.
     await writeAtomic(VFILE(newSlug), JSON.stringify(out, null, 2) + '\n').catch(() => { throw fail(500, 'saved the text but not versions.json'); });
     if (newSlug !== slug) { good.delete(slug); await refresh(newSlug); } else await doRefresh(slug);
     return reply;
   });
+}
+
+// Put an old snapshot back as the .md. Logs the restore, never renames. The refresh makes the new snapshot.
+async function restore(req, slug) {
+  const b = await readObject(req);
+  if (typeof b.file !== 'string' || !SNAP.test(b.file)) throw fail(400, 'bad file');
+  if (typeof b.etag !== 'string') throw fail(400, 'need file and etag');
+  return withLock(slug, async () => {
+    const e = await doRefresh(slug);
+    if (!e) throw fail(404, 'no such piece');
+    const text = await fs.readFile(path.join(SIDE(slug), 'history', b.file), 'utf8').catch(() => null);
+    if (text === null) throw fail(404, 'no such snapshot');
+    if (e.etag !== b.etag) throw fail(409, 'changed');
+    if ((await probe(slug)).key !== e.key) throw fail(409, 'changed');
+    const t = new Date(snapAt(b.file));
+    const hhmm = String(t.getHours()).padStart(2, '0') + ':' + String(t.getMinutes()).padStart(2, '0');
+    const v = isObject(e.vraw) ? e.vraw : {};
+    const out = { ...v, log: [...(Array.isArray(v.log) ? v.log : []), { at: new Date().toISOString(), note: `Restored ${hhmm}` }] };
+    await writeAtomic(VFILE(slug), JSON.stringify(out, null, 2) + '\n').catch(() => { throw fail(500, 'could not save versions.json'); });
+    await writeAtomic(MD(slug), text).catch(() => { throw fail(500, 'could not save the piece'); });
+    await doRefresh(slug);
+    return { ok: true };
+  });
+}
+
+// Show the .md or one snapshot in Finder (macOS only).
+async function reveal(req, slug) {
+  if (process.platform !== 'darwin') throw fail(501, 'reveal works on macOS only');
+  let b = {};
+  const raw = await readBody(req);
+  if (raw.trim()) {
+    try { b = JSON.parse(raw); } catch { throw fail(400, 'bad json'); }
+    if (!isObject(b)) throw fail(400, 'body must be an object');
+  }
+  let target = MD(slug);
+  if (b.file !== undefined && b.file !== null) {
+    if (typeof b.file !== 'string' || !SNAP.test(b.file)) throw fail(400, 'bad file');
+    target = path.join(SIDE(slug), 'history', b.file);
+  }
+  if (!(await statKey(target)).mtime) throw fail(404, 'not found');
+  if (process.env.OWNWORDS_LITE_NO_OPEN !== '1') {
+    await new Promise((ok, no) => execFile('open', ['-R', target], (err) => (err ? no(fail(500, 'could not open Finder')) : ok())));
+  }
+  return { ok: true };
 }
 
 async function api(req, res, parts, query) {
@@ -204,7 +269,7 @@ async function api(req, res, parts, query) {
     }
     return send(res, 200, list.sort((a, b) => b.updated.localeCompare(a.updated)));
   }
-  if (!['doc', 'history', 'ui', 'accept'].includes(kind)) return send(res, 404, { error: 'not found' });
+  if (!['doc', 'history', 'ui', 'accept', 'restore', 'reveal'].includes(kind)) return send(res, 404, { error: 'not found' });
   if (!slug || !SLUG.test(slug)) return send(res, 400, { error: 'bad slug' });
   if (kind === 'doc' && req.method === 'GET') {
     const e = await refresh(slug);
@@ -212,7 +277,7 @@ async function api(req, res, parts, query) {
     if (req.headers['if-none-match'] === e.etag) return send(res, 304, undefined, { etag: e.etag });
     let ui = await fs.readFile(path.join(SIDE(slug), 'ui.json'), 'utf8').then(JSON.parse).catch(() => null);
     if (!isObject(ui)) ui = { selection: null, picks: {} };
-    return send(res, 200, { doc: e.doc, ui, etag: e.etag, history: historyNotes(e.history, e.doc.log), dir: DIR }, { etag: e.etag });
+    return send(res, 200, { doc: e.doc, ui, etag: e.etag, history: historyNotes(e.history, e.doc.log), dir: DIR, canReveal: process.platform === 'darwin' }, { etag: e.etag });
   }
   if (kind === 'history' && req.method === 'GET') {
     if (!file || !SNAP.test(file)) return send(res, 400, { error: 'bad file' });
@@ -222,9 +287,11 @@ async function api(req, res, parts, query) {
     const { title, blocks } = buildDoc(text, null, slug);
     return send(res, 200, { title, blocks });
   }
-  if ((kind === 'ui' || kind === 'accept') && req.method === 'POST') {
+  if (['ui', 'accept', 'restore', 'reveal'].includes(kind) && req.method === 'POST') {
     if (!(await statKey(MD(slug))).mtime) return send(res, 404, { error: 'no such piece' });
     if (kind === 'accept') return send(res, 200, await accept(req, slug));
+    if (kind === 'restore') return send(res, 200, await restore(req, slug));
+    if (kind === 'reveal') return send(res, 200, await reveal(req, slug));
     await writeAtomic(path.join(SIDE(slug), 'ui.json'), JSON.stringify(await readObject(req), null, 2)); // stored as is
     return send(res, 200, { ok: true });
   }
