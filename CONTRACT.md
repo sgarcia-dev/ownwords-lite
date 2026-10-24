@@ -81,7 +81,7 @@ Server: `127.0.0.1:4646`, env `PORT`. Static files from `public/` (`OWNWORDS_LIT
   "etag": "", "history": [ { "file": "", "at": "", "note": "" } ],
   "dir": "/abs/path/to/folder", "canReveal": true }
 ```
-- `options` and `title` appear only when set. A group block has `id` = group id, kind of its paragraph (`p` if it covers several), `text` = member texts joined by a blank line. `title: true` when the group is exactly the title paragraph. Other paragraphs have id `p<index>` (whole-file paragraph index; it shifts when text is added).
+- `options` and `title` appear only when set. A group block has `id` = group id, kind of its paragraph (`p` if it covers several), `text` = member texts joined by a blank line (for a group of several paragraphs the members keep their `#` marks, so the page can show each paragraph by its own kind, in the current text and in every option). `title: true` when the group is exactly the title paragraph. Other paragraphs have id `p<index>` (whole-file paragraph index; it shifts when text is added).
 - `etag` = quoted sha1 base64url of `mdText + "\0" + versionsText` (versions text is empty if no file). The ETag header is the same.
 - `history` is oldest first.
 - `canReveal` is true only on macOS (`process.platform === 'darwin'`). It tells the page whether POST /api/reveal works.

@@ -120,6 +120,11 @@ button { font: inherit; color: inherit; }
 .block.k-h2 .text > * { font-size: 1.5em; font-weight: 700; line-height: 1.3; margin-top: 1em; }
 .block.k-h3 .text > * { font-size: 1.22em; font-weight: 700; line-height: 1.35; margin-top: 0.8em; }
 .block.k-h1, .block.k-h2, .block.k-h3 { margin-bottom: 0.5em; }
+/* A group block can hold several paragraphs: each shows by its own kind. */
+.block .text > p.pl { font-size: 1em; font-weight: normal; line-height: inherit; margin-top: 0; }
+.block .text > h1.ph { font-size: 1.9em; font-weight: 700; line-height: 1.25; margin-top: 0.4em; }
+.block .text > h2.ph { font-size: 1.5em; font-weight: 700; line-height: 1.3; margin-top: 1em; }
+.block .text > h3.ph { font-size: 1.22em; font-weight: 700; line-height: 1.35; margin-top: 0.8em; }
 
 .s { border-radius: 3px; transition: background 0.12s; -webkit-box-decoration-break: clone; box-decoration-break: clone; }
 #doc:not(.ro) .s { cursor: pointer; }
@@ -323,6 +328,8 @@ body.tl-open #timeline { transform: none; visibility: visible; box-shadow: var(-
   #strip { padding: 8px 10px; gap: 8px; }
   .block.k-h1 .text > * { font-size: 1.65em; }
   .block.k-h2 .text > * { font-size: 1.35em; }
+  .block .text > h1.ph { font-size: 1.65em; }
+  .block .text > h2.ph { font-size: 1.35em; }
 }
 
 /* Timeline copy and message */

@@ -23,10 +23,11 @@ On the page: click a sentence to select it (the bar widens it to a paragraph, se
 ## Files
 
 ```
-<folder>/<slug>.md                      your piece, plain Markdown; the first "# " line is the title
-<folder>/.ownwords/<slug>/versions.json pending versions and the change log (the agent writes it)
-<folder>/.ownwords/<slug>/ui.json       selection, picks, compare and marks (the page writes it)
-<folder>/.ownwords/<slug>/history/*.md  a snapshot after each change (the server writes it)
+<folder>/<name>.md                      your piece: any Markdown file you drop here; the first "# " line is the title
+<folder>/.ownwords/<name>/versions.json pending versions and the change log (the agent writes it)
+<folder>/.ownwords/<name>/closed.json   groups you accepted or dropped (the server writes it)
+<folder>/.ownwords/<name>/ui.json       selection, picks, compare and marks (the page writes it)
+<folder>/.ownwords/<name>/history/*.md  a snapshot after each change (the server writes it)
 ```
 
 Delete `.ownwords/` and you lose only pending versions, marks and history; your text is untouched. "Use this title" renames the file. Exact formats: [CONTRACT.md](CONTRACT.md). A sample is in `examples/`: run `node server.js examples` and open `http://127.0.0.1:4646/#sample`.

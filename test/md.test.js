@@ -212,3 +212,18 @@ test('replaceTitle and replaceRange use paragraph offsets', () => {
   assert.equal(replaceRange(t, ps, 3, 1, 'Z'), '# Old\r\n\r\nA\r\n\r\nB\r\n\r\nZ\r\n');
   assert.equal(replaceRange(t, ps, 0, 4, 'all'), 'all\r\n');
 });
+
+test('buildDoc: a group spanning a heading keeps the # marks, so each paragraph has its own kind', () => {
+  const t = '# Title\n\nIntro.\n\n## Part one\n\nBody one.\n\nEnd.\n';
+  const original = 'Intro.\n\n## Part one\n\nBody one.';
+  const d = buildDoc(t, { groups: [{ id: 'g1', original, options: [{ text: 'Short.\n\n## Part 1\n\nBody.' }] }] }, 's');
+  assert.deepEqual(d.blocks.map((b) => b.id), ['p0', 'g1', 'p4']);
+  const g = d.blocks[1];
+  assert.equal(g.kind, 'p');
+  assert.equal(g.text, original);
+  assert.deepEqual(P(g.text).map((p) => p.kind), ['p', 'h2', 'p']);
+  assert.deepEqual(P(g.options[0].text).map((p) => p.kind), ['p', 'h2', 'p']);
+  // A single heading group keeps its plain text and kind.
+  const one = buildDoc(t, { groups: [{ id: 'g2', original: '## Part one', options: [] }] }, 's').blocks[2];
+  assert.deepEqual([one.kind, one.text], ['h2', 'Part one']);
+});

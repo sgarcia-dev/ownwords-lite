@@ -658,11 +658,19 @@
       pre.appendChild(el('code', null, text));
       box.appendChild(pre);
     } else {
-      layout(text).forEach(function (para) {
-        var p = el(tag);
-        p.dataset.pstart = para.start;
-        var pos = para.start;
+      var lay = layout(text);
+      lay.forEach(function (para) {
+        // Each paragraph shows by its own kind: a "## " line is a heading (marks hidden), else the block's tag
+        // when it is the only paragraph, else a plain paragraph.
+        var hm = /^(#{1,3})[ \t]+/.exec(text.slice(para.start, para.end));
+        var ptag = hm ? 'h' + hm[1].length : (lay.length === 1 ? tag : 'p');
+        var from = para.start + (hm ? hm[0].length : 0);
+        var p = el(ptag, hm ? 'ph' : (ptag !== tag ? 'pl' : null)); // ph: own heading, pl: plain paragraph in a heading block
+        p.dataset.pstart = from;
+        var pos = from;
         para.sents.forEach(function (s) {
+          if (s.end <= from) return;
+          if (s.start < from) s = { start: from, end: s.end };
           if (s.start > pos) p.appendChild(document.createTextNode(text.slice(pos, s.start)));
           var sp = el('span', 's', text.slice(s.start, s.end));
           sp.dataset.s = s.start;
@@ -788,7 +796,7 @@
     list.forEach(function (p) {
       var li = el('li');
       var a = el('a');
-      a.href = '#' + p.slug;
+      a.href = '#' + encodeURIComponent(p.slug);
       a.appendChild(el('span', 't', p.title || p.slug));
       var d = p.updated ? new Date(p.updated) : null;
       if (d && !isNaN(d.getTime())) a.appendChild(el('span', 'd', d.toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })));
@@ -943,7 +951,7 @@
     state.accBusy = false;
     state.etag = null;
     if (data && data.slug && data.slug !== slug) {
-      location.hash = '#' + data.slug; // route() starts the new piece
+      location.hash = '#' + encodeURIComponent(data.slug); // route() starts the new piece
       return;
     }
     state.accMsg = msg;
@@ -1122,8 +1130,9 @@
   }
 
   function route() {
-    var h = decodeURIComponent(location.hash.replace(/^#\/?/, ''));
-    var slug = /^[a-z0-9-]+$/.test(h) ? h : null;
+    var h = location.hash.replace(/^#\/?/, '');
+    try { h = decodeURIComponent(h); } catch (e) {}
+    var slug = h && h[0] !== '.' && !/[\/\\\x00-\x1f\x7f]/.test(h) ? h : null;
     if (hasFb('closeWhy')) OW.feedback.closeWhy();
     resetState(slug);
     if (h && !slug) { state.slug = h; state.notFound = true; }
